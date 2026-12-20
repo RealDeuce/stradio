@@ -1,0 +1,11 @@
+Silver Screen
+Music by Tanner Helland
+https://github.com/tannerhelland/free-music/tree/master/midi
+
+Assault on Mist Castle.mid
+The Forest Awakes.mid
+March of the Zargansk.mid
+
+Unmodified originals under Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+https://github.com/tannerhelland/free-music/blob/master/LICENSE.md

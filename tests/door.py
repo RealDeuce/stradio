@@ -1,0 +1,407 @@
+"""End-to-end tests over a real OpenDoors socket with a scripted SyncTERM peer."""
+import base64
+import fnmatch
+import hashlib
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+DOOR = Path(sys.argv.pop(1)).resolve()
+SOURCE = Path(__file__).resolve().parent.parent
+APC = b"\x1b_SyncTERM:"
+ST = b"\x1b\\"
+PROBE = b"\x1b[=7;16n"
+CAPS = b"\x1b[=255$p\x1b[18t\x1b[14t\x1b[16t" + APC + b"Q;JXL" + ST
+FLUSH = b"A;Flush;C=16"
+ID = "42:Alice / Smith"
+
+
+class Door(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.config = self.root / "stradio.ini"
+        self.cache = {}
+        self.station("first", "Jazz", ["one.mid", "strange;two.MOD", "3.it",
+                                       "4.S3M", "5.wav", "one.mid"])
+        self.config.write_text("")
+
+    def station(self, name, title, songs, mode="sequence"):
+        folder = self.root / "stations" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for track in songs:
+            (folder / track).write_bytes((name + track).encode() + bytes(range(256)) * 13)
+        (folder / "station.txt").write_text(
+            "# Demo\n\n" + mode + "\nname = " + title + "\n\n" + "\n".join(songs) + "\n")
+        return folder
+
+    def session(self, *args, keys=b"", trigger=b"Off", fail=False, supported=True,
+                jxl=False, grid=(80, 24), cell=(8, 16), order=None, status=0, drop=False):
+        self.audio, self.stores, self.wire = [], [], b""
+        self.visible = b""
+        peer, child = socket.socketpair()
+        with peer, child:
+            peer.settimeout(6)
+            fd = child.fileno()
+            env = os.environ.copy()
+            env.pop("BBSDEV_DRP", None)
+            options = ["-socket", str(fd), "-username", "Caller", "-port", "1", "-bps", "38400"]
+            if drop in ("bbsdev", "chain"):
+                path = self.root / ("BBSDEV.DRP" if drop=="bbsdev" else "chain.txt")
+                if drop == "bbsdev":
+                    env["BBSDEV_DRP"] = str(path)
+                    path.write_text(f"1.0\nsocket\n{fd}\nJane\nkey:Jane\n80\n24\nY\nN\n2.1\n\n"
+                                    "IBM437\nen-US\nSynchronet\nTest BBS\nSysop\n10\n1\nN\n")
+                else:
+                    path.write_text("42\nJANE\nJANE SMITH\n\n35\nF\n0\n01/01/26\n80\n24\n"
+                                    "10\n0\n0\n1\n1\n3600\nnode\ndata\nnode.log\n38400\n"
+                                    "1\nTest BBS\nSysop\n0\n0\n0\n0\n0\n0\n8N1\n")
+                options = ["-D", path.name, "-SOCKET", str(fd)]
+            elif drop:
+                (self.root / "door32.sys").write_text(
+                    f"2\n{fd}\n38400\nTest BBS\n42\nJane Smith\nJane\n10\n60\n1\n1\n")
+                options = ["-D", "door32.sys"]
+            proc = subprocess.Popen(
+                [DOOR, "--config", self.config, *args, *options],
+                cwd=self.root, pass_fds=[fd], env=env, stderr=subprocess.PIPE)
+            child.close()
+            pending = b""
+            acknowledged = False
+            try:
+                while True:
+                    data = peer.recv(65536)
+                    if not data:
+                        break
+                    pending += data
+                    self.wire += data
+                    while True:
+                        command = re.search(rb"\x1b_SyncTERM:(.*?)\x1b\\|\x1b\[=7;16n", pending, re.S)
+                        if not command:
+                            break
+                        self.visible += pending[:command.start()]
+                        pending = pending[command.end():]
+                        cmd = command[1]
+                        if cmd is None:
+                            peer.sendall(b"\x1b[=7")
+                            time.sleep(.002)
+                            peer.sendall(b";16;0n" if supported else b"n")
+                        elif cmd == b"Q;JXL":
+                            w, h = grid
+                            x, y = cell
+                            reply = (f"\x1b[=255;2$y\x1b[8;{h};{w}t\x1b[4;{(h+1)*y};{w*x}t"
+                                     f"\x1b[6;{y};{x}t\x1b[=1;{int(jxl)}-n").encode()
+                            peer.sendall(reply)
+                        elif cmd.startswith(b"C;L;"):
+                            resp = APC + b"C;L\n"
+                            for path, blob in self.cache.items():
+                                if fnmatch.fnmatchcase(path, cmd[4:]):
+                                    md5 = hashlib.md5(blob).hexdigest().encode()
+                                    resp += path.split(b"/")[-1] + b"\t" + md5 + b"\n"
+                            peer.sendall(resp + ST[:1])
+                            time.sleep(.002)
+                            peer.sendall(ST[1:])
+                        elif cmd.startswith(b"C;S;"):
+                            path, data = cmd[4:].split(b";", 1)
+                            self.stores.append(path)
+                            content = base64.b64decode(data, validate=True)
+                            self.cache[path] = b"bad" if fail else content
+                        elif cmd.startswith(b"A;"):
+                            self.audio.append(cmd)
+                        else:
+                            self.assertTrue(cmd.startswith(b"C;DrawJXL;"), cmd[:80])
+                    if keys and trigger in self.wire:
+                        peer.sendall(keys)
+                        keys = b""
+                    if not acknowledged and b"Cannot save choice" in self.wire:
+                        peer.sendall(b"x")
+                        acknowledged = True
+                    elif fail and b"Press a key" in self.wire:
+                        peer.sendall(b"xq")
+                        fail = False
+                self.visible += pending
+                exit_code = proc.wait(timeout=5)
+                self.stderr = proc.stderr.read()
+                self.assertEqual(exit_code, status, self.stderr)
+                self.assertFalse(keys, "menu never reached")
+                if order:
+                    self.assertEqual([a.split(b";")[1] for a in self.audio], order)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stderr.close()
+
+    def test_diagnostics(self):
+        log = self.root / "session.log"
+        default = self.root / "stradio.log"
+        self.session("--start", ID)
+        self.assertFalse(self.wire or self.stderr or default.exists())
+        self.session("--debug", "--log", log, "--start", ID)
+        self.assertFalse(self.wire or default.exists())
+        self.assertEqual(self.stderr, log.read_bytes())
+        self.assertIn(b"No saved preference", self.stderr)
+        self.assertNotIn(ID.encode(), self.stderr)
+
+        self.session("--user", ID, "--debug", "--log", log, keys=b"\r")
+        self.assertIn(b"Saved first", self.stderr)
+        self.session("--debug", "--log", log, "--start", ID)
+        self.assertIn(b"Loaded station first", self.stderr)
+        self.assertIn(b"Sent AmbientSequence", self.stderr)
+        self.assertFalse(self.visible)
+        self.assertIn(b"Saved first", log.read_bytes())
+        self.assertNotIn(ID.encode(), log.read_bytes())
+        self.cache.clear()
+        self.session("--start", ID, fail=True, status=1)
+        self.assertIn(b"Cache verification failed", self.stderr)
+        self.assertEqual(default.read_bytes(), self.stderr)
+        self.assertFalse(self.visible or self.audio)
+
+    def test_save_error(self):
+        (self.root / "users").write_text("file instead of a directory")
+        self.session("--user", ID, keys=b"\r", status=1)
+        self.assertIn(b"Cannot save choice", self.wire)
+        self.assertIn(b"not a directory", self.stderr)
+        self.assertEqual((self.root / "stradio.log").read_bytes(), self.stderr)
+
+    def test_missing_bbsdev_socket(self):
+        # A valid drop file alone cannot pass a descriptor to the child.
+        path = self.root / "BBSDEV.DRP"
+        path.write_text("1.0\nsocket\n96\nJane\nkey:Jane\n80\n24\nY\nN\n2.1\n\n"
+                        "IBM437\nen-US\nSynchronet\nTest BBS\nSysop\nsysop\n2\nN\n")
+        result = subprocess.run([DOOR, "-D", path, "-SOCKET", "96"],
+                                cwd=self.root, env=dict(os.environ, BBSDEV_DRP=str(path)),
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"BBSDEV.DRP socket 96 was not inherited", result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertEqual((self.root / "stradio.log").read_bytes(), result.stderr)
+
+    def test_lost_connection(self):
+        peer, child = socket.socketpair()
+        with peer, child:
+            peer.settimeout(5)
+            fd = child.fileno()
+            env = os.environ.copy()
+            env.pop("BBSDEV_DRP", None)
+            with subprocess.Popen(
+                    [DOOR, "--user", ID, "-socket", str(fd), "-username", "Caller",
+                     "-port", "1", "-bps", "38400"], cwd=self.root,
+                    pass_fds=[fd], env=env, stderr=subprocess.PIPE) as proc:
+                child.close()
+                try:
+                    self.assertEqual(peer.recv(len(PROBE), socket.MSG_WAITALL), PROBE)
+                    peer.close()
+                    _, err = proc.communicate(timeout=5)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(b"no carrier", err)
+                self.assertEqual((self.root / "stradio.log").read_bytes(), err)
+
+    def test_synchronet(self):
+        ini = (SOURCE / "install-xtrn.ini").read_text()
+        self.assertIn("cmd = stradio%. --user %0 -D %f -SOCKET %h", ini)
+        for name in ("bbsdev", "chain"):
+            self.session("--user", "42", keys=b"\r", drop=name)
+            self.assertEqual(self.audio[0], FLUSH)
+            self.session("--start", "42", drop=name)
+            self.assertEqual(self.audio[0], FLUSH)
+            self.assertFalse(self.stores or self.visible)
+        self.session("--auto", keys=b"\r", drop="bbsdev")
+        self.session("--start", "key:Jane", drop="bbsdev")
+        self.assertEqual(self.audio[0], FLUSH)
+
+    def test_drop_file_and_credits(self):
+        (self.root / "stations/first/CREDITS.txt").write_text("Music by Jane Smith")
+        self.session("--auto", keys=b"\r\x00", drop=True)
+        self.assertTrue(self.stores[0].endswith(b"/CREDITS.txt"))
+        self.assertFalse(any(b"CREDITS" in command for command in self.audio))
+        previous = self.audio
+        self.session("--start", "42:Jane Smith", drop=True)
+        self.assertEqual(self.audio, previous)
+        self.assertFalse(self.stores or self.visible)
+
+    def test_auto_cache_and_off(self):
+        self.session("--start", ID)
+        self.assertFalse(self.wire)
+        order = [b"Flush", b"AmbientMIDI", b"AmbientModule", b"AmbientModule", b"AmbientModule",
+                 b"AmbientPCM", b"AmbientMIDI", b"AmbientSequence"]
+        self.session("--auto", "--user", ID, keys=b"\r", order=order)
+        self.assertIn(CAPS, self.wire)
+        self.assertIn(b"Uploading file 5 of 5", self.wire)
+        self.assertEqual(self.audio[0], FLUSH)
+        self.assertEqual(self.audio[1], self.audio[-2])
+        self.assertEqual(len(self.stores), 5)
+        self.assertLess(self.wire.rfind(b"C;L;"), self.wire.index(FLUSH))
+        original = self.audio
+        self.session("--auto", "--user", ID)
+        self.assertEqual(self.audio, original)
+        self.assertFalse(self.stores or self.visible)
+        self.session("--start", "42:Bob")
+        self.assertFalse(self.wire)
+        (self.root / "stations/first/one.mid").write_bytes(b"changed")
+        self.session("--start", ID, order=order)
+        self.assertEqual(len(self.stores), 1)
+        self.assertEqual(self.cache[self.stores[0]], b"changed")
+        self.assertFalse(self.visible)
+        self.session("--user", ID, keys=b"\x1b[F\r")
+        self.assertEqual(self.audio, [FLUSH])
+        self.session("--start", ID)
+        self.assertFalse(self.wire)
+
+    def test_cancel_and_stale_default_id(self):
+        self.session("--auto", keys=b"\r")
+        self.session("--auto")
+        self.assertFalse(self.visible)
+        self.assertEqual(self.audio[0], FLUSH)
+        self.session(keys=b"\x1b")
+        self.assertFalse(self.audio)
+        (self.root / "stations/first").rename(self.root / "stations/renamed")
+        self.session("--auto", keys=b"q")
+        self.assertIn(CAPS, self.wire)
+        self.assertFalse(self.audio)
+
+    def test_no_flush_on_error(self):
+        self.session("--user", ID, keys=b"\r")
+        self.station("second", "Soul", ["one.mid"], "shuffle")
+        self.session("--user", ID, keys=b"\x1b[B\r", fail=True)
+        self.assertFalse(self.audio)
+        self.assertIn(b"Cache update failed", self.wire)
+        self.session("--start", ID)
+        self.assertEqual(self.audio[-1], b"A;AmbientSequence")
+        self.assertFalse(self.stores)
+        self.cache.clear()
+        self.session("--start", ID, fail=True, status=1)
+        self.assertFalse(self.audio or self.visible)
+        self.session("--auto", "--user", ID, supported=False)
+        self.assertEqual(self.wire, PROBE)
+
+    def test_scroll_and_types(self):
+        (self.root / "demo.txt").write_bytes(b"demo\r\n")
+        self.config.write_text("[display]\nfile=demo.txt\nsize=80x24\nmenu=3,4,8,2\n"
+                               "normal=7,1\nselected=14,4\n")
+        for label in ["Zebra", "blues", "Country", "Disco"]:
+            self.station(label, label, ["a.ext"], "shuffle")
+        (self.root / "stations/Disco/station.txt").write_text(
+            "shuffle\npcm: a.ext\nmidi: a.ext\nmodule: a.ext\n")
+        self.session(keys=b"\x1b[6~\r", trigger=b"Country",
+                     order=[b"Flush", b"AmbientPCM", b"AmbientMIDI", b"AmbientModule", b"AmbientShuffle"])
+        self.assertIn(b"\x1b[4;3H\x1b[0;93;41mblues   ", self.wire)
+        self.assertIn(b"\x1b[5;3H\x1b[0;93;41mDisco   ", self.wire)
+        self.assertEqual(len(self.stores), 1)
+
+    def test_layout(self):
+        (self.root / "demo.jxl").write_bytes(b"fixture")
+        (self.root / "demo.bin").write_bytes(b"\x1b\x9f" * 80 * 24)
+        (self.root / "demo.txt").write_text("TEXT ART")
+        def configure(w, h, ice):
+            self.config.write_text(
+                "[display]\nfile=demo.txt\nsize=80x24\nmenu=1,1,24,4\n"
+                f"[display]\nfile=demo.bin\nsize=80x24\nmenu=3,4,24,4\nice={ice}\n"
+                f"[display]\nfile=demo.jxl\nsize={w}x{h}\nmenu=12,14,200,90\n")
+        configure(640, 384, "yes")
+        self.session(keys=b"q", jxl=True)
+        self.assertIn(b"C;DrawJXL;DX=0;DY=0;", self.wire)
+        self.assertIn(b"\x1b[2;3H\x1b[0;97;44mJazz", self.wire)
+        self.session(keys=b"q", jxl=True, grid=(100, 30))
+        self.assertIn(b"C;DrawJXL;DX=80;DY=48;", self.wire)
+        self.assertIn(b"\x1b[5;13H\x1b[0;97;44mJazz", self.wire)
+        self.assertFalse(self.stores)
+        self.session(keys=b"q")
+        self.assertIn(b"\x1b[0;97;104m\x00\x1b", self.wire)
+        configure(320, 200, "no")
+        self.session(keys=b"q", jxl=True)
+        self.assertIn(b"\x1b[0;97;44;5m\x00\x1b", self.wire)
+        (self.root / "demo.bin").write_bytes(b"short")
+        self.session(keys=b"q", jxl=True)
+        self.assertIn(b"TEXT ART", self.wire)
+
+    def test_limit_and_invalid_stations(self):
+        self.station("full", "A full", ["repeat.mod"] * 128)
+        self.station("overflow", "A bad", ["repeat.mod"] * 129)
+        for name, song in [("empty",""),("missing","absent.mid"),("escape","../first/one.mid")]:
+            folder = self.station(name, "A bad", [])
+            (folder / "station.txt").write_text("sequence\nname=A bad\n"+song)
+        bad = self.station("links", "A bad", [])
+        (bad / "link.mid").symlink_to(self.root / "missing.mid")
+        (bad / "station.txt").write_text("sequence\nname=A bad\nlink.mid")
+        self.session(keys=b"\r")
+        self.assertNotIn(b"A bad", self.wire)
+        self.assertEqual(len(self.audio),130)
+        self.assertEqual(len(self.stores),1)
+
+    def test_linked_library(self):
+        # All station names, IDs and type inference use the visible link name.
+        library = self.root / "library"
+        library.mkdir()
+        catalog = self.root / "catalog"
+        (self.root / "stations").rename(catalog)
+        (self.root / "stations").symlink_to(catalog, target_is_directory=True)
+        folder = library / "external"
+        folder.mkdir()
+        (catalog / "A radio").symlink_to(folder, target_is_directory=True)
+        (library / "list").write_text("sequence\nmusic.mid\n")
+        (library / "notes").write_text("credits")
+        (library / "song").write_bytes(b"MThd")
+        for link, target in [("station.txt","list"), ("music.mid","song"), ("CREDITS.txt","notes")]:
+            (folder / link).symlink_to("../" + target)
+        (library / "config").write_text("[display]\nfile=screen.txt\nsize=80x24\nmenu=5,6,20,7\n")
+        self.config.unlink()
+        self.config.symlink_to(library / "config")
+        (library / "art").write_text("Linked display")
+        (self.root / "screen.txt").symlink_to(library / "art")
+        (self.root / "users").symlink_to(library, target_is_directory=True)
+        pref = library / "my preference"
+        pref.touch()
+        link = library / hashlib.md5(ID.encode()).hexdigest()
+        link.symlink_to(pref)
+        self.session("--auto","--user",ID,keys=b"\r")
+        self.assertIn(b"Linked display", self.wire)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(pref.read_text(), "A radio\n"+ID)
+        self.assertIn(b"credits", self.cache.values())
+        self.assertIn(b"MThd", self.cache.values())
+        self.assertTrue(self.audio[1].startswith(b"A;AmbientMIDI;"))
+        self.session("--start",ID)
+        self.assertFalse(self.stores or self.visible)
+        # A sysop may switch the target without changing the station or track name.
+        (library / "new song").write_bytes(b"MThd changed")
+        (folder / "music.mid").unlink()
+        (folder / "music.mid").symlink_to("../new song")
+        self.session("--start", ID)
+        self.assertFalse(self.visible)
+        self.assertEqual(len(self.stores), 1)
+        self.assertEqual(self.cache[self.stores[0]], b"MThd changed")
+        self.assertTrue(self.audio[1].startswith(b"A;AmbientMIDI;"))
+        self.session("--user",ID,keys=b"\x1b[F\r")
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(pref.read_bytes())
+
+    def test_assets(self):
+        self.assertEqual((SOURCE / "screens/radio.bin").stat().st_size, 3840)
+        for directory in ("classical", "cinema", "afterhours", "chipwave"):
+            station = SOURCE / "stations" / directory / "station.txt"
+            mode, name, a, b, c = [s for s in station.read_text().splitlines() if s]
+            self.assertIn(mode, ("sequence","shuffle"))
+            credits = (station.parent / "CREDITS.txt").read_text()
+            for song in [a,b,c]:
+                data = (station.parent / song).read_bytes()
+                self.assertIn(song, credits)
+                if "(MIDI)" in name:
+                    self.assertEqual(data[:4], b"MThd")
+                else:
+                    self.assertIn("(Module)", name)
+                    self.assertTrue(data.startswith(b"IMPM") or data[44:48]==b"SCRM"
+                                    or data[1080:1084] in (b"M.K.", b"4CHN"))
+
+
+if __name__ == "__main__":
+    unittest.main()

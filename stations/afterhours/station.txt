@@ -1,0 +1,6 @@
+shuffle
+name = After Hours (Module)
+
+absolu.mod
+research.s3m
+beyond_-_anorderofthings.it

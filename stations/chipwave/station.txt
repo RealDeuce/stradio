@@ -1,0 +1,6 @@
+shuffle
+name = Chipwave (Module)
+
+8bit_castle.mod
+10kdub.mod
+beyond_-_awesomemusic.it

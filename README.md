@@ -1,0 +1,50 @@
+# SyncTERM Radio
+
+Pick a station on the boombox, press **Enter**, and keep listening while you use the BBS.
+SyncTERM plays the music on ambient channel 16 after the door returns.
+Choose **Off** to stop and forget the selection. **Esc** or **Q** leaves it alone.
+
+![The live station chooser in SyncTERM, with the JPEG XL boombox](docs/jxl.png)
+
+[CP437 BIN preview](docs/bin.png) · [Plain text preview](docs/txt.png) · [Sysop guide](SYSOP.md)
+
+## Build
+
+Use a C11 compiler, CMake 3.20 or newer and Git. CMake FetchContent retrieves a pinned
+[OpenDoors](https://github.com/RealDeuce/OpenDoors/tree/89ee47d69558e9ea512169d7c98d7e9001e76792)
+revision from GitHub. The door links OpenDoors statically. No SyncTERM source tree
+or audio libraries are required on the BBS.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+cmake --install build --config Release --prefix stage/stradio
+```
+
+The socket tests run on Unix with Python 3. On Windows the build produces a native
+console executable. Copy the **contents** of the staged directory to the door's
+startup directory. See [SYSOP.md](SYSOP.md) for setup, upgrades and station formats.
+
+## Included stations
+
+| Station | Music | Order |
+| --- | --- | --- |
+| After Hours (Module) | Electronic and atmospheric MOD, S3M and IT | Shuffle |
+| Chipwave (Module) | Chiptune, including reggae dub | Shuffle |
+| Classical FM (MIDI) | Bach, Mozart and Chopin | Sequence |
+| Silver Screen (MIDI) | Cinematic scores by Tanner Helland | Shuffle |
+
+Each station contains three tracks and a CREDITS.txt file. Keep the credits with
+the tracks. The door also sends them to the caller's cache. The Mutopia editions
+and the six Mod Archive tracks are marked public domain at the sources listed
+with the files. [Tanner Helland's music](https://github.com/tannerhelland/free-music)
+is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Components
+
+The checksum and Base64 code comes from SyncTERM revision
+`d3f676a96ccf3773f84a5caebfb9d9e74f7e4ec2`. The checksum code is derived from the
+RSA Data Security, Inc. MD5 Message-Digest Algorithm. See the notices in
+`lib/` or the installed `licenses/` directory. OpenDoors includes its own
+LGPL notice. [Artwork notes](docs/artwork.md) describe the supplied screens.

@@ -1,0 +1,6 @@
+sequence
+name = Classical FM (MIDI)
+
+wtk1-prelude1.mid
+eine-kleine-nachtmusik-mvt1.mid
+chopin_valse_op64_no1.mid

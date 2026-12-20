@@ -1,0 +1,15 @@
+Classical FM
+Unmodified MIDI editions from the Mutopia Project. Each edition is marked
+Public Domain. https://www.mutopiaproject.org/legal.html#publicdomain
+
+wtk1-prelude1.mid
+J. S. Bach - Prelude in C major, BWV 846. Maintainer Tobias Erbsland.
+https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=5
+
+eine-kleine-nachtmusik-mvt1.mid
+W. A. Mozart - Eine kleine Nachtmusik, K. 525, first movement. Anonymous edition.
+https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=900
+
+chopin_valse_op64_no1.mid
+F. Chopin - Minute Waltz, Op. 64 No. 1. Maintainer Magnus Lewis-Smith.
+https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=483

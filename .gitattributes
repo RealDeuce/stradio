@@ -1,0 +1,7 @@
+*.mid binary
+*.mod binary
+*.s3m binary
+*.it binary
+*.jxl binary
+*.bin binary
+FILE_ID.DIZ -text whitespace=cr-at-eol

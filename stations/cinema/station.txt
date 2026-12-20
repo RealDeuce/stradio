@@ -1,0 +1,6 @@
+shuffle
+name = Silver Screen (MIDI)
+
+Assault on Mist Castle.mid
+The Forest Awakes.mid
+March of the Zargansk.mid
