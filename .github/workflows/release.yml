@@ -1,7 +1,8 @@
-name: Release packages
+name: Build and release packages
 
 on:
   push:
+    branches: [main]
     tags: ['**']
 
 permissions:
@@ -23,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Archive the tagged tree
+      - name: Archive the source tree
         id: archive
         run: |
           tag=$(printf '%s' "$GITHUB_REF_NAME" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
@@ -115,7 +116,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release
+    name: Verify release packages
     needs: [source, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -145,6 +146,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach packages to the tagged release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

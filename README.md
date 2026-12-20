@@ -28,9 +28,9 @@ startup directory. See [SYSOP.md](SYSOP.md) for setup, upgrades and station form
 
 ## Release packages
 
-Pushing a tag to GitHub runs the release workflow in `.github/workflows/release.yml`.
-It builds from the tagged source archive and attaches the following files to the
-GitHub Release for that tag. They are also available as Actions artifacts.
+Pushes to `main` and to tags run `.github/workflows/release.yml`. The workflow
+builds from the source archive, tests the packages and keeps the following files
+as Actions artifacts. Tag pushes also attach them to the GitHub Release for that tag.
 
 | Package | Contents |
 | --- | --- |
