@@ -26,6 +26,24 @@ The socket tests run on Unix with Python 3. On Windows the build produces a nati
 console executable. Copy the **contents** of the staged directory to the door's
 startup directory. See [SYSOP.md](SYSOP.md) for setup, upgrades and station formats.
 
+## Release packages
+
+Pushing a tag to GitHub runs the release workflow in `.github/workflows/release.yml`.
+It builds from the tagged source archive and attaches the following files to the
+GitHub Release for that tag. They are also available as Actions artifacts.
+
+| Package | Contents |
+| --- | --- |
+| `windows-x64.zip` | Windows x64 console build |
+| `macos-universal.tar.gz` | macOS 11 or newer, Intel and Apple Silicon |
+| `linux-x64.tar.gz`, `linux-arm64.tar.gz` | Linux builds for x86-64 and ARM64 |
+| `source.zip`, `source.tar.gz` | Tagged source tree, including the tests and example stations |
+| `SHA256SUMS` | Checksums for all six archives |
+
+Archive names start with `stradio-<tag>-`. Extract a binary package into a fresh
+directory and follow the [sysop guide](SYSOP.md). Each contains a complete
+`stradio/` installation. Building the source bundles fetches OpenDoors as described above.
+
 ## Included stations
 
 | Station | Music | Order |
