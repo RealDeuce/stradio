@@ -46,7 +46,7 @@ class Door(unittest.TestCase):
         return folder
 
     def session(self, *args, keys=b"", trigger=b"Off", fail=False, supported=True,
-                jxl=False, grid=(80, 24), cell=(8, 16), order=None, status=0, drop=False):
+                jxl=False, grid=(80, 24), cell=(8, 16), order=None, status=0, drop=False, corrupt=0):
         self.audio, self.stores, self.wire = [], [], b""
         self.visible = b""
         peer, child = socket.socketpair()
@@ -114,7 +114,7 @@ class Door(unittest.TestCase):
                             path, data = cmd[4:].split(b";", 1)
                             self.stores.append(path)
                             content = base64.b64decode(data, validate=True)
-                            self.cache[path] = b"bad" if fail else content
+                            self.cache[path] = b"bad" if fail or len(self.stores) == corrupt else content
                         elif cmd.startswith(b"A;"):
                             self.audio.append(cmd)
                         else:
@@ -125,9 +125,9 @@ class Door(unittest.TestCase):
                     if not acknowledged and b"Cannot save choice" in self.wire:
                         peer.sendall(b"x")
                         acknowledged = True
-                    elif fail and b"Press a key" in self.wire:
+                    elif not acknowledged and (fail or corrupt) and b"Press a key" in self.wire:
                         peer.sendall(b"xq")
-                        fail = False
+                        acknowledged = True
                 self.visible += pending
                 exit_code = proc.wait(timeout=5)
                 self.stderr = proc.stderr.read()
@@ -227,26 +227,49 @@ class Door(unittest.TestCase):
         self.session("--auto", keys=b"\r\x00", drop=True)
         self.assertTrue(self.stores[0].endswith(b"/CREDITS.txt"))
         self.assertFalse(any(b"CREDITS" in command for command in self.audio))
-        previous = self.audio
+        self.assertLess(self.wire.index(b"C;L;" + self.stores[0]), self.wire.index(FLUSH))
+        previous = self.tracks()
         self.session("--start", "42:Jane Smith", drop=True)
-        self.assertEqual(self.audio, previous)
+        self.assertEqual(self.tracks(), previous)
+        self.assertEqual(self.audio[-1], b"A;AmbientSequence")
         self.assertFalse(self.stores or self.visible)
+        # An attribution update must verify before starting cached music.
+        (self.root / "stations/first/CREDITS.txt").write_text("Revised credits")
+        self.session("--start", "42:Jane Smith", drop=True, fail=True, status=1)
+        self.assertEqual(len(self.stores), 1)
+        self.assertFalse(self.audio or self.visible)
+
+    def tracks(self):
+        return [cmd for cmd in self.audio if cmd.startswith((b"A;AmbientMIDI;", b"A;AmbientPCM;",
+                                                            b"A;AmbientModule;"))]
 
     def test_auto_cache_and_off(self):
         self.session("--start", ID)
         self.assertFalse(self.wire)
         order = [b"Flush", b"AmbientMIDI", b"AmbientModule", b"AmbientModule", b"AmbientModule",
                  b"AmbientPCM", b"AmbientMIDI", b"AmbientSequence"]
-        self.session("--auto", "--user", ID, keys=b"\r", order=order)
+        cold = order[:2] + order[-1:] + order[2:-1]
+        self.session("--auto", "--user", ID, keys=b"\r", order=cold)
         self.assertIn(CAPS, self.wire)
         self.assertIn(b"Uploading file 5 of 5", self.wire)
         self.assertEqual(self.audio[0], FLUSH)
-        self.assertEqual(self.audio[1], self.audio[-2])
+        self.assertEqual(self.audio[1], self.audio[-1])
         self.assertEqual(len(self.stores), 5)
-        self.assertLess(self.wire.rfind(b"C;L;"), self.wire.index(FLUSH))
-        original = self.audio
-        self.session("--auto", "--user", ID)
-        self.assertEqual(self.audio, original)
+        self.assertLess(self.wire.index(b"C;L;" + self.stores[0]), self.wire.index(FLUSH))
+        self.assertLess(self.wire.index(b"A;AmbientSequence"), self.wire.index(b"C;S;" + self.stores[1]))
+        self.assertEqual(self.wire.count(APC + b"C;L;"), 6)
+        original = self.tracks()
+        for i, path in enumerate(self.stores):
+            store = self.wire.index(APC + b"C;S;" + path)
+            verify = self.wire.index(APC + b"C;L;" + path + ST)
+            queue = self.wire.index(APC + original[i] + ST)
+            self.assertLess(store, verify)
+            self.assertLess(verify, queue)
+            if i + 1 < len(self.stores):
+                self.assertLess(queue, self.wire.index(APC + b"C;S;" + self.stores[i + 1]))
+        self.session("--auto", "--user", ID, order=order)
+        self.assertEqual(self.tracks(), original)
+        self.assertEqual(self.wire.count(APC + b"C;L;"), 1)
         self.assertFalse(self.stores or self.visible)
         self.session("--start", "42:Bob")
         self.assertFalse(self.wire)
@@ -259,6 +282,61 @@ class Door(unittest.TestCase):
         self.assertEqual(self.audio, [FLUSH])
         self.session("--start", ID)
         self.assertFalse(self.wire)
+
+    def test_partial_cache(self):
+        self.station("first", "Jazz", ["a.mid", "b.mid", "c.mid", "a.mid"])
+        self.session("--user", ID, keys=b"\r")
+        original = self.tracks()
+        a, b, _ = self.stores
+        del self.cache[b]
+        self.session("--start", ID)
+        self.assertFalse(self.visible)
+        self.assertEqual(self.stores, [b])
+        self.assertEqual(self.tracks(), original)
+        self.assertEqual(self.audio, [FLUSH, original[0], b"A;AmbientSequence", *original[1:]])
+        self.assertLess(self.wire.index(b"A;AmbientSequence"), self.wire.index(b"C;S;"))
+        self.assertLess(self.wire.index(b"C;L;" + b), self.wire.index(original[1]))
+
+        # Shuffle can start with a later cached track even when the first is missing.
+        self.station("first", "Jazz", ["a.mid", "b.mid", "c.mid", "a.mid"], "shuffle")
+        del self.cache[a]
+        self.session("--auto", "--user", ID)
+        self.assertFalse(self.visible)
+        self.assertEqual(self.stores, [a])
+        self.assertEqual(self.audio, [FLUSH, original[1], original[2], b"A;AmbientShuffle",
+                                      original[0], original[3]])
+        self.assertLess(self.wire.index(b"A;AmbientShuffle"), self.wire.index(b"C;S;"))
+
+    def test_upload_display(self):
+        self.station("first", "Night Shift", ["intro.mid", "song two.mid", "intro.mid"])
+        self.session("--user", ID, keys=b"\r")
+        self.assertIn(b"Uploading file 1 of 2", self.visible)
+        self.assertIn(b"Uploading file 2 of 2", self.visible)
+        self.assertIn(b"song two.mid", self.visible)
+        self.assertIn(b"1 of 3 tracks queued", self.visible)
+        self.assertIn(b"3 of 3 tracks queued", self.visible)
+        self.assertIn(b"50%", self.visible)
+        self.assertIn(b"100%", self.visible)
+        self.assertLess(self.wire.index(b"1 of 3 tracks queued"), self.wire.index(b"C;S;" + self.stores[1]))
+        self.cache.clear()
+        (self.root / "demo.txt").write_text("Art")
+        self.config.write_text("[display]\nfile=demo.txt\nsize=80x24\nmenu=3,4,8,1\nkeys=yes\n")
+        self.session("--user", ID, trigger=b"Night Sh", keys=b"\r")
+        self.assertIn(b"2/2", self.visible)
+        self.assertNotIn(b"\x1b[5;3H", self.visible)
+
+    def test_late_verification_failure(self):
+        self.session("--user", ID, keys=b"\r")
+        previous = self.tracks()
+        self.station("second", "Soul", ["start.mid", "bad.mid", "last.mid"])
+        self.session("--user", ID, keys=b"\x1b[B\r", corrupt=2)
+        self.assertEqual(len(self.stores), 2)
+        self.assertEqual(self.audio, [FLUSH, b"A;AmbientMIDI;" + self.stores[0], b"A;AmbientSequence"])
+        self.assertIn(b"Cache update failed", self.visible)
+        self.assertIn(b"Cache verification failed", self.stderr)
+        self.session("--start", ID)
+        self.assertEqual(self.tracks(), previous)
+        self.assertFalse(self.stores or self.visible)
 
     def test_cancel_and_stale_default_id(self):
         self.session("--auto", keys=b"\r")

@@ -1,7 +1,9 @@
 # SyncTERM Radio
 
 Pick a station on the boombox, press **Enter**, and keep listening while you use the BBS.
-SyncTERM plays the music on ambient channel 16 after the door returns.
+SyncTERM starts playing on ambient channel 16 as soon as the first tracks are
+ready. The display shows which file is uploading and how many tracks are queued.
+Music continues after the door returns to the BBS.
 Press **Enter** on a group such as **[Sierra]** to browse its stations and **Esc**
 to go back. Choose **Off** on the main menu to stop and forget the selection.
 **Q** anywhere or **Esc** on the main menu leaves playback unchanged.

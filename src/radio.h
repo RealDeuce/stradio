@@ -76,7 +76,7 @@ bool supported(void);
 Screen geometry(void);
 int key(void);
 bool cache_image(const char *path, char name[128]);
-typedef void (*Progress)(int, int);
+typedef void (*Progress)(const char *file, int done, int total, int queued, int tracks);
 bool play(const Radio *, int choice, Progress);
 void restore(void);
 int interactive(Radio *, const char *user, int saved);

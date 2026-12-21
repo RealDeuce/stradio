@@ -195,11 +195,58 @@ static int background(Radio *r)
     return 176;
 }
 
-static void progress(int current, int total)
+// Reuse the menu and its key hints for the transfer, leaving the artwork intact.
+static int status_row(void)
 {
-    char msg[80];
-    snprintf(msg, sizeof msg, "Uploading file %d of %d...", current, total);
-    line(0, normal, msg);
+    int height = box.h + hints;
+    return height > 4 ? (height - 3) / 2 : 0;
+}
+
+static void checking(const Station *s, int selected)
+{
+    int row = status_row();
+    for (int i = 0; i < box.h + hints; i++) {
+        if (i == row)
+            line(i, normal, "Checking station cache...");
+        else if (i == 0)
+            line(i, selected, s->label);
+        else
+            line(i, normal, "");
+    }
+}
+
+// Only called between complete APC commands. Count verified files, including
+// credits, separately from playlist entries, which may repeat a file.
+static void progress(const char *file, int done, int total, int queued, int tracks)
+{
+    int row = status_row(), rows = box.h + hints - row;
+    char msg[NAME_SIZE + 64];
+    if (!file)
+        strcpy(msg, "Cache ready");
+    else if (box.w < 25 || rows == 1)
+        snprintf(msg, sizeof msg, "%d/%d %s", done + 1, total, rows == 1 ? file : "");
+    else
+        snprintf(msg, sizeof msg, "Uploading file %d of %d", done + 1, total);
+    line(row, normal, msg);
+    if (rows > 1)
+        line(row + 1, normal, file ? file : "");
+    if (rows > 2) {
+        if (box.w >= 12 && (size_t)box.w < sizeof msg) {
+            int width = box.w - 7;
+            int filled = width * done / total;
+            msg[0] = '[';
+            memset(msg + 1, '#', filled);
+            memset(msg + 1 + filled, '-', width - filled);
+            snprintf(msg + 1 + width, sizeof msg - 1 - width, "] %3d%%", 100 * done / total);
+        } else
+            snprintf(msg, sizeof msg, "%d%%", 100 * done / total);
+        line(row + 2, normal, msg);
+    }
+    if (rows > 3) {
+        snprintf(msg, sizeof msg, box.w >= 28 ? "%d of %d tracks queued" : "%d/%d queued", queued,
+                 tracks);
+        line(row + 3, normal, msg);
+    }
 }
 
 // The main menu indexes the first station of each group or standalone station,
@@ -352,9 +399,9 @@ int interactive(Radio *r, const char *user, int saved)
             continue;
         }
         if (choice >= 0)
-            line(0, normal, "Checking station cache...");
+            checking(&r->stations[choice], selected);
         if (!play(r, choice, progress)) {
-            line(0, selected, "Cache update failed. Press a key.");
+            line(status_row(), selected, "Cache update failed. Press a key.");
             key();
             continue;
         }

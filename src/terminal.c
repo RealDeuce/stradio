@@ -298,6 +298,38 @@ static void cache_name(Asset *a, const char *dir)
     snprintf(a->name, sizeof a->name, "stradio/%s/t-%s-%s", dir, title, hash);
 }
 
+typedef struct {
+    const Asset *pending[TRACK_LIMIT];
+    int queued;
+} Playlist;
+
+// A running channel accepts more tracks without another start command. Sequence
+// must wait at the first gap. Shuffle can use any verified track immediately.
+static void queue_ready(const Station *s, Playlist *list)
+{
+    bool started = list->queued != 0;
+    for (int i = 0; i < s->count; i++) {
+        const Asset *a = list->pending[i];
+        if (!a)
+            continue;
+        if (!a->matched) {
+            if (!s->shuffle)
+                break;
+            continue;
+        }
+        if (!list->queued)
+            emit(ST_APC "A;Flush;C=16" ST);
+        emit(ST_APC "A;%s;%s" ST, s->tracks[i].verb, a->name);
+        list->pending[i] = NULL;
+        list->queued++;
+    }
+    if (!started && list->queued) {
+        const char *mode = s->shuffle ? "Shuffle" : "Sequence";
+        emit(ST_APC "A;Ambient%s" ST, mode);
+        radio_debug("Sent Ambient%s for station %s on channel 16", mode, s->id);
+    }
+}
+
 bool play(const Radio *r, int choice, Progress progress)
 {
     if (choice < 0) {
@@ -308,13 +340,15 @@ bool play(const Radio *r, int choice, Progress progress)
     const Station *s = &r->stations[choice];
     radio_debug("Checking station %s (%d tracks)", s->id, s->count);
     Asset files[TRACK_LIMIT + 1] = {0};
-    int order[TRACK_LIMIT], count = 0;
+    Playlist list = {0};
+    int count = 0;
     char dir[33], pattern[64], path[PATH_SIZE];
     digest(s->id, dir);
     snprintf(pattern, sizeof pattern, "stradio/%s/*", dir);
 
     // Send the station's attribution with its music, never as a playlist item.
-    if (station_path(r, s, "CREDITS.txt", path)) {
+    bool credits = station_path(r, s, "CREDITS.txt", path);
+    if (credits) {
         files[0].file = "CREDITS.txt";
         snprintf(files[0].name, sizeof files[0].name, "stradio/%s/CREDITS.txt", dir);
         count++;
@@ -329,7 +363,7 @@ bool play(const Radio *r, int choice, Progress progress)
             cache_name(&files[index], dir);
             count++;
         }
-        order[i] = index;
+        list.pending[i] = &files[index];
     }
     for (int i = 0; i < count; i++) {
         if (!station_path(r, s, files[i].file, path)) {
@@ -346,33 +380,31 @@ bool play(const Radio *r, int choice, Progress progress)
         if (!files[i].matched)
             missing++;
     radio_debug("Cache needs %d of %d files", missing, count);
+    // Deliver attribution before starting even when the music is already cached.
+    if (!credits || files[0].matched)
+        queue_ready(s, &list);
     for (int i = 0; i < count; i++) {
-        if (files[i].matched)
+        Asset *a = &files[i];
+        if (a->matched)
             continue;
-        done++;
         if (progress)
-            progress(done, missing);
-        if (!station_path(r, s, files[i].file, path)) {
+            progress(a->file, done, missing, list.queued, s->count);
+        if (!station_path(r, s, a->file, path)) {
             radio_error("Station file unavailable %s", path);
             return false;
         }
         radio_debug("Uploading %s", path);
-        if (!upload(&files[i], path))
+        // Store has no acknowledgement. Check just this file before queuing it.
+        if (!upload(a, path) || !listing(a->name, a, 1))
             return false;
-    }
-    // Store has no acknowledgement. Verify the complete playlist before Flush.
-    if (missing && !listing(pattern, files, count))
-        return false;
-    for (int i = 0; i < count; i++)
-        if (!files[i].matched) {
-            radio_error("Cache verification failed for station %s file %s", s->id, files[i].file);
+        if (!a->matched) {
+            radio_error("Cache verification failed for station %s file %s", s->id, a->file);
             return false;
         }
-    emit(ST_APC "A;Flush;C=16" ST);
-    for (int i = 0; i < s->count; i++)
-        emit(ST_APC "A;%s;%s" ST, s->tracks[i].verb, files[order[i]].name);
-    emit(ST_APC "A;Ambient%s" ST, s->shuffle ? "Shuffle" : "Sequence");
-    radio_debug("Sent Ambient%s for station %s on channel 16", s->shuffle ? "Shuffle" : "Sequence",
-                s->id);
+        done++;
+        queue_ready(s, &list);
+    }
+    if (progress && missing)
+        progress(NULL, done, missing, list.queued, s->count);
     return true;
 }

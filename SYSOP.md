@@ -237,10 +237,20 @@ debugging after diagnosis. The door sends no log messages to the caller socket.
   SyncTERM cache under `stradio/`. Subsequent visits compare MD5 file checksums.
   Base64 adds about one third to the transfer size. Keep tracks small for slow
   links. The door rejects empty files and files approaching 384 MiB.
-- A failed cache check leaves the previous playlist selected. Check the caller's
-  cache permissions and free space, the local file permissions and the transport.
-  The door verifies uploads before flushing channel 16. The interactive menu shows
-  transfer progress. Silent launches return a failure status on transfer errors.
+- The door checks the station cache once, then verifies each newly uploaded file
+  with a separate checksum request. It delivers credits first. Sequence playback
+  starts when the first track is ready and adds tracks in playlist order. Shuffle
+  can start with any cached tracks. SyncTERM includes new tracks in the current
+  shuffle cycle. If only one song is ready, it may repeat during a slow upload.
+- During interactive uploads the display shows the current file, the percentage
+  of missing files verified and the number of tracks queued, as space permits.
+  Progress updates between files. Credits count as a file, and a repeated song
+  counts once per playlist entry but only needs one upload.
+- If a cache update fails before playback starts, the previous playlist continues.
+  If a later upload fails, the tracks already queued keep playing. In either case
+  the saved choice stays unchanged. Silent launches return a failure status.
+  Check the caller's cache permissions and free space, the local file permissions
+  and the transport.
 - Playback commands have no per-track success reply. For silence, check SyncTERM's
   quiet setting, audio output, MIDI renderer and soundfont, or libopenmpt for
   modules. SyncTERM skips unplayable tracks. A full terminal reset, channel 16
