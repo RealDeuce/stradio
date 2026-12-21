@@ -233,6 +233,9 @@ debugging after diagnosis. The door sends no log messages to the caller socket.
 - The BBS connection must pass ANSI, APC and terminal replies in both directions.
   If the screen looks garbled check terminal encoding, untranslated I/O and the
   declared screen size. The art assumes a CP437-compatible font.
+- Some versions of [Synchronet's RLogin gateway](https://gitlab.synchro.net/main/sbbs/-/issues/1528)
+  drop line feeds from cache replies. The door uses the 32 hexadecimal digits
+  of each checksum to find the end of an entry even when line feeds are missing.
 - The first visit uploads missing music and credits into the caller's per-BBS
   SyncTERM cache under `stradio/`. Subsequent visits compare MD5 file checksums.
   Base64 adds about one third to the transfer size. Keep tracks small for slow

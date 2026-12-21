@@ -1,6 +1,7 @@
 #include "radio.h"
 #include "st_base64.h"
 #include "st_md5.h"
+#include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -229,30 +230,44 @@ static bool read_listing(const char *pattern, Asset *files, int count)
         files[i].matched = false;
     emit(ST_APC "C;L;%s" ST, pattern);
     Deadline d = timeout(30);
-    if (!find_prefix(d, ST_APC "C;L\n"))
+    // Synchronet's RLogin gateway can drop any LF at a read boundary (#1528).
+    // Use the tab and fixed-width checksum to frame each entry instead.
+    if (!find_prefix(d, ST_APC "C;L"))
         return false;
-    // CTerm returns only the basename, even for patterns in a subdirectory.
-    char line[512];
-    size_t n = 0;
+    int c = read_byte(d);
     for (;;) {
-        int c = read_byte(d);
+        if (c == '\n')
+            c = read_byte(d);
         if (c == 27)
-            return n == 0 && read_byte(d) == '\\';
-        if (c <= 0 || n == sizeof line - 1)
-            return false;
-        if (c != '\n') {
-            line[n++] = (char)c;
-            continue;
+            return read_byte(d) == '\\';
+
+        char name[512], sum[33];
+        size_t n = 0;
+        while (c != '\t') {
+            if (c <= 0 || c == 27 || c == '\n' || n == sizeof name - 1)
+                return false;
+            name[n++] = (char)c;
+            c = read_byte(d);
         }
-        line[n] = 0;
-        n = 0;
-        char *tab = strchr(line, '\t');
-        if (!tab)
+        if (!n)
             return false;
-        *tab++ = 0;
+        name[n] = 0;
+
+        // CTerm leaves the checksum empty if it couldn't open a cache entry.
+        c = read_byte(d);
+        if (c == '\n')
+            continue;
+        for (size_t i = 0; i < sizeof sum - 1; i++) {
+            if (c < 0 || !isxdigit(c))
+                return false;
+            sum[i] = (char)c;
+            c = read_byte(d);
+        }
+        sum[sizeof sum - 1] = 0;
+        // CTerm returns only the basename, even for patterns in a subdirectory.
         for (int i = 0; i < count; i++) {
             const char *base = strrchr(files[i].name, '/') + 1;
-            if (!strcmp(base, line) && equal(tab, files[i].sum))
+            if (!strcmp(base, name) && equal(sum, files[i].sum))
                 files[i].matched = true;
         }
     }
