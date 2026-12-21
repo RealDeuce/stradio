@@ -25,7 +25,7 @@ typedef struct {
 } Track;
 
 typedef struct {
-    char id[NAME_SIZE], label[NAME_SIZE];
+    char id[NAME_SIZE], label[NAME_SIZE], group[NAME_SIZE];
     bool shuffle;
     int count;
     Track *tracks;

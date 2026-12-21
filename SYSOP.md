@@ -62,7 +62,8 @@ CHAIN.TXT, pass `-D /path/to/chain.txt -SOCKET 7`, replacing 7 with the inherite
 socket number. DOOR32.SYS type 2 selects Telnet handling, including CR-NUL or CR-LF
 for Enter. Use a raw socket handoff when the BBS already handles Telnet.
 
-- With no mode option the door always presents the chooser and highlights the saved station.
+- With no mode option the door always presents the chooser and highlights the saved station,
+  opening its group if necessary.
 - `--auto` starts an available saved station silently. A missing preference, removed
   directory or invalid playlist opens the chooser. Choosing Off clears the preference,
   so this mode will ask again at the next login.
@@ -100,8 +101,9 @@ module: encore.song
 
 Use `sequence` to repeat the list in order, or `shuffle` for a fresh random order on
 each pass. Use one filename per line, with no quotes. Blank lines and full lines
-starting with `#` are ignored. The optional name comes before the track list.
-Stations sort alphabetically by name, defaulting to the directory name.
+starting with `#` are ignored. Put the optional `name` and `group` lines in either
+order after the playback mode and before the first track. The station name defaults
+to the directory name.
 
 - Include 1 to 128 entries. Repeated tracks retain their places in the playlist.
 - Use filenames directly under the station directory, without path separators.
@@ -118,6 +120,26 @@ Stations sort alphabetically by name, defaulting to the directory name.
   and excludes it from playback. Use music you have permission to redistribute.
 - Only add links and files you intend to make available to callers. The BBS account
   must be able to read each target. A shared library can live outside the door tree.
+
+### Group stations
+
+Add the same `group` line to each station you want in a submenu. For example,
+the following `station.txt` puts King's Quest IV under `[Sierra]`.
+
+```text
+sequence
+name = King's Quest IV
+group = Sierra
+
+intro.mid
+castle.mid
+```
+
+Group names ignore case. The main menu lists groups and ungrouped stations
+alphabetically, with **Off** last. Each group lists its stations alphabetically.
+Groups are one level deep. Keep each station in its existing directory under
+`stations/`. Adding, renaming or removing a group preserves saved choices and
+cached music.
 
 ## Customize the screen
 
@@ -154,9 +176,10 @@ keys = yes
   are 7,0 and 15,1. Colours 0 through 7 are black, blue, green, cyan, red, magenta,
   brown and light grey. Add 8 for bright variants.
 - `keys = yes` reserves the final menu row for navigation hints when space permits.
-  Omit it to use the full rectangle for stations. Up/Down move one station,
-  Page Up/Down move a page and Home/End jump to the endpoints. Enter selects,
-  Off stops playback and clears the choice, and Esc or Q cancels.
+  Omit it to use the full rectangle for stations. Up/Down move one row,
+  Page Up/Down move a page and Home/End jump to the endpoints. Enter opens a
+  group or plays a station. Off stops playback and clears the choice. Esc returns
+  from a group or exits the main menu. Q exits from either menu.
 - The largest proportional fit wins. Ties favour JXL, then BIN, then TXT, then file
   order. Artwork stays at native size. The default 640 by 384 graphic leaves room
   for the status line in 640 by 400 mode. With standard 4:3 display correction,

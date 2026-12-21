@@ -111,11 +111,13 @@ static bool parse_station(const Radio *r, Station *s, FILE *f)
             char tmp[sizeof line];
             strcpy(tmp, p);
             tmp[sep - p] = 0;
-            if (equal(trim(tmp), "name")) {
+            const char *key = trim(tmp);
+            char *field = equal(key, "name") ? s->label : equal(key, "group") ? s->group : NULL;
+            if (field) {
                 p = trim(sep + 1);
-                if (!*p || !printable(p) || strlen(p) >= sizeof s->label)
+                if (!*p || !printable(p) || strlen(p) >= NAME_SIZE)
                     return false;
-                strcpy(s->label, p);
+                strcpy(field, p);
                 continue;
             }
         }
@@ -184,14 +186,25 @@ static void add_station(Radio *r, const char *base, const char *id)
     list[r->count++] = s;
 }
 
+static int compare_names(const char *a, const char *b)
+{
+#ifdef _WIN32
+    return _stricmp(a, b);
+#else
+    return strcasecmp(a, b);
+#endif
+}
+
 static int compare(const void *a, const void *b)
 {
     const Station *s = a, *t = b;
-#ifdef _WIN32
-    int n = _stricmp(s->label, t->label);
-#else
-    int n = strcasecmp(s->label, t->label);
-#endif
+    // Keep each group contiguous even if a standalone station shares its name.
+    bool grouped = *s->group != 0, other_grouped = *t->group != 0;
+    int n = compare_names(grouped ? s->group : s->label, other_grouped ? t->group : t->label);
+    if (!n && grouped != other_grouped)
+        return grouped ? 1 : -1;
+    if (!n && grouped)
+        n = compare_names(s->label, t->label);
     return n ? n : strcmp(s->id, t->id);
 }
 

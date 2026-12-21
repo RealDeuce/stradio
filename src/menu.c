@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <OpenDoor.h>
 
-static bool active, doorway;
+static bool active, doorway, hints;
 static Rect box;
 static int normal;
 
@@ -173,12 +173,9 @@ static int background(Radio *r)
             radio_debug("Showing menu on %s", best->path);
             box = pos.menu;
             normal = best->normal;
-            if (best->keys && box.h > 1) {
+            hints = best->keys && box.h > 1;
+            if (hints)
                 box.h--;
-                line(box.h, normal,
-                     box.w >= 39 ? "Up/Down: Tune   Enter: Play   Esc: Quit"
-                                 : "Enter: Play  Esc: Quit");
-            }
             return best->selected;
         }
         radio_error("Cannot display %s, trying next screen", best->path);
@@ -191,7 +188,7 @@ static int background(Radio *r)
     box = (Rect){(screen.cols - width) / 2, (screen.rows - height) / 2, width, height};
     if (height > 2) {
         line(0, 15, "SyncTERM Radio");
-        line(height - 1, normal, "Up/Down: Tune   Enter: Play   Esc: Quit");
+        hints = true;
         box.y++;
         box.h -= 2;
     }
@@ -205,74 +202,169 @@ static void progress(int current, int total)
     line(0, normal, msg);
 }
 
-int interactive(Radio *r, const char *user, int saved)
+// The main menu indexes the first station of each group or standalone station,
+// followed by r->count for Off. A submenu covers a contiguous range of stations.
+typedef struct {
+    int *entries;
+    int first, count, current, top;
+} Menu;
+
+static int station_index(const Menu *m, int row)
 {
-    int selected = background(r);
-    int current = saved < 0 ? 0 : saved, top = 0;
+    return m->entries ? m->entries[row] : m->first + row;
+}
+
+static Menu submenu(const Menu *root, int saved)
+{
+    int first = root->entries[root->current];
+    int end = root->entries[root->current + 1];
+    return (Menu){.first = first,
+                  .count = end - first,
+                  .current = saved >= first && saved < end ? saved - first : 0};
+}
+
+static void menu_row(const Radio *r, const Menu *m, int row, int attr)
+{
+    int index = m->top + row;
+    if (index >= m->count) {
+        line(row, attr, "");
+        return;
+    }
+    int choice = station_index(m, index);
+    if (choice == r->count) {
+        line(row, attr, "Off");
+        return;
+    }
+    const Station *s = &r->stations[choice];
+    if (m->entries && *s->group) {
+        char label[NAME_SIZE + 2];
+        snprintf(label, sizeof label, "[%.*s]", box.w > 2 ? box.w - 2 : 1, s->group);
+        line(row, attr, label);
+    } else
+        line(row, attr, s->label);
+}
+
+enum Action { MENU_ENTER, MENU_BACK, MENU_QUIT };
+
+static enum Action choose(const Radio *r, Menu *m, int selected, bool groups)
+{
+    if (hints) {
+        const char *help;
+        if (!m->entries)
+            help = box.w >= 31 ? "Enter: Play  Esc: Back  Q: Quit" : "Esc: Back  Q: Quit";
+        else if (groups)
+            help = "Enter: Select  Esc/Q: Quit";
+        else
+            help = box.w >= 39 ? "Up/Down: Tune   Enter: Play   Esc: Quit" : "Enter: Play  Esc: Quit";
+        line(box.h, normal, help);
+    }
     int previous = -1, previous_top = -1;
     for (;;) {
-        if (current < top)
-            top = current;
-        if (current >= top + box.h)
-            top = current - box.h + 1;
+        if (m->current < m->top)
+            m->top = m->current;
+        if (m->current >= m->top + box.h)
+            m->top = m->current - box.h + 1;
         for (int i = 0; i < box.h; i++) {
-            int index = top + i;
+            int index = m->top + i;
             // On a slow link a lightbar move should repaint only the two changed rows.
-            if (top == previous_top && (previous == current || (index != previous && index != current)))
+            if (m->top == previous_top &&
+                (previous == m->current || (index != previous && index != m->current)))
                 continue;
-            const char *text = index < r->count    ? r->stations[index].label
-                               : index == r->count ? "Off"
-                                                   : "";
-            line(i, index == current ? selected : normal, text);
+            menu_row(r, m, i, index == m->current ? selected : normal);
         }
-        previous = current;
-        previous_top = top;
-        int k = key();
-        switch (k) {
+        previous = m->current;
+        previous_top = m->top;
+        switch (key()) {
         case 27:
+            return MENU_BACK;
         case 'q':
         case 'Q':
-            return 0;
+            return MENU_QUIT;
         case 256 + OD_KEY_UP:
-            current--;
+            m->current--;
             break;
         case 256 + OD_KEY_DOWN:
-            current++;
+            m->current++;
             break;
         case 256 + OD_KEY_HOME:
-            current = 0;
+            m->current = 0;
             break;
         case 256 + OD_KEY_END:
-            current = r->count;
+            m->current = m->count - 1;
             break;
         case 256 + OD_KEY_PGUP:
-            current -= box.h;
+            m->current -= box.h;
             break;
         case 256 + OD_KEY_PGDN:
-            current += box.h;
+            m->current += box.h;
             break;
         case '\r':
-        case '\n': {
-            int choice = current == r->count ? -1 : current;
-            if (choice >= 0)
-                line(0, normal, "Checking station cache...");
-            if (!play(r, choice, progress)) {
-                line(0, selected, "Cache update failed. Press a key.");
-                key();
-                previous_top = -1;
-                break;
-            }
-            bool ok = save(r, user, choice);
-            if (!ok) {
-                line(0, selected, "Cannot save choice. Press a key.");
-                key();
-            }
-            return ok ? 0 : 1;
+        case '\n':
+            return MENU_ENTER;
         }
-        }
-        if (current < 0)
-            current = 0;
-        if (current > r->count)
-            current = r->count;
+        if (m->current < 0)
+            m->current = 0;
+        if (m->current >= m->count)
+            m->current = m->count - 1;
     }
+}
+
+int interactive(Radio *r, const char *user, int saved)
+{
+    Menu root = {0}, group;
+    root.entries = malloc(((size_t)r->count + 1) * sizeof *root.entries);
+    if (!root.entries) {
+        radio_error("Cannot allocate station menu");
+        return 1;
+    }
+    bool groups = false;
+    for (int i = 0; i < r->count; i++) {
+        const char *name = r->stations[i].group;
+        if (*name)
+            groups = true;
+        if (!*name || !i || !equal(name, r->stations[i - 1].group))
+            root.entries[root.count++] = i;
+        if (i == saved)
+            root.current = root.count - 1;
+    }
+    root.entries[root.count++] = r->count;
+    Menu *menu = &root;
+    if (saved >= 0 && *r->stations[saved].group) {
+        group = submenu(&root, saved);
+        menu = &group;
+    }
+    int selected = background(r);
+    int status = 0;
+    for (;;) {
+        enum Action action = choose(r, menu, selected, groups);
+        if (action == MENU_QUIT || (action == MENU_BACK && menu == &root))
+            break;
+        if (action == MENU_BACK) {
+            menu = &root;
+            continue;
+        }
+        int choice = station_index(menu, menu->current);
+        if (choice == r->count)
+            choice = -1;
+        else if (menu == &root && *r->stations[choice].group) {
+            group = submenu(&root, saved);
+            menu = &group;
+            continue;
+        }
+        if (choice >= 0)
+            line(0, normal, "Checking station cache...");
+        if (!play(r, choice, progress)) {
+            line(0, selected, "Cache update failed. Press a key.");
+            key();
+            continue;
+        }
+        if (!save(r, user, choice)) {
+            line(0, selected, "Cannot save choice. Press a key.");
+            key();
+            status = 1;
+        }
+        break;
+    }
+    free(root.entries);
+    return status;
 }

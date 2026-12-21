@@ -33,13 +33,16 @@ class Door(unittest.TestCase):
                                        "4.S3M", "5.wav", "one.mid"])
         self.config.write_text("")
 
-    def station(self, name, title, songs, mode="sequence"):
+    def station(self, name, title, songs, mode="sequence", group=None):
         folder = self.root / "stations" / name
         folder.mkdir(parents=True, exist_ok=True)
         for track in songs:
             (folder / track).write_bytes((name + track).encode() + bytes(range(256)) * 13)
+        metadata = f"name = {title}\n"
+        if group is not None:
+            metadata += f"group = {group}\n"
         (folder / "station.txt").write_text(
-            "# Demo\n\n" + mode + "\nname = " + title + "\n\n" + "\n".join(songs) + "\n")
+            f"# Demo\n\n{mode}\n{metadata}\n" + "\n".join(songs) + "\n")
         return folder
 
     def session(self, *args, keys=b"", trigger=b"Off", fail=False, supported=True,
@@ -283,6 +286,71 @@ class Door(unittest.TestCase):
         self.assertFalse(self.audio or self.visible)
         self.session("--auto", "--user", ID, supported=False)
         self.assertEqual(self.wire, PROBE)
+
+    def test_station_groups(self):
+        self.station("space", "Space Quest", ["space.mid"], group="sierra")
+        kings = self.station("kings", "King's Quest", ["king.mid"])
+        (kings / "station.txt").write_text("sequence\nGROUP = Sierra  \nname=King's Quest\nking.mid\n")
+        self.station("rock", "Rock", ["guitar.wav"], group="Albums")
+        self.station("last", "Zebra", ["z.mid"])
+        self.session("--user", ID, keys=b"q")
+        labels = [b"[Albums]", b"Jazz", b"[Sierra]", b"Zebra", b"Off"]
+        positions = [self.visible.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions))
+        for hidden in (b"[sierra]", b"Rock", b"Quest"):
+            self.assertNotIn(hidden, self.visible)
+        self.assertFalse(self.audio or self.stores)
+
+        # Open Sierra, choose the second station, and save its directory ID.
+        self.session("--user", ID, keys=b"\x1b[B\x1b[B\r\x1b[B\r")
+        self.assertIn(b"Esc: Back", self.visible)
+        self.assertLess(self.visible.index(b"King's Quest"), self.visible.index(b"Space Quest"))
+        self.assertIn(b"space.mid", self.audio[1])
+        pref = self.root / "users" / hashlib.md5(ID.encode()).hexdigest()
+        self.assertEqual(pref.read_text(), "space\n" + ID)
+        previous = self.audio
+        self.session("--user", ID, trigger=b"Space Quest", keys=b"Q")
+        self.assertIn(b"\x1b[0;30;106mSpace Quest", self.visible)
+        self.assertNotIn(b"Off", self.visible)
+        self.assertFalse(self.audio or self.stores)
+        self.session("--user", ID, trigger=b"Space Quest", keys=b"\x1bq")
+        self.assertIn(b"\x1b[0;30;106m[Sierra]", self.visible)
+        self.assertFalse(self.audio or self.stores)
+
+        # Moving the station to a different group leaves the preference and cache intact.
+        self.station("space", "Space Quest", ["space.mid"], group="Albums")
+        for args in [("--auto", "--user", ID), ("--start", ID)]:
+            self.session(*args)
+            self.assertEqual(self.audio, previous)
+            self.assertFalse(self.visible or self.stores)
+        self.session("--user", ID, trigger=b"Space Quest", keys=b"\x1b\x1b[F\r")
+        self.assertIn(b"Rock", self.visible)
+        self.assertEqual(self.audio, [FLUSH])
+        self.assertFalse(pref.exists())
+
+    def test_group_scroll_and_back(self):
+        (self.root / "demo.txt").write_text("demo")
+        self.config.write_text("[display]\nfile=demo.txt\nsize=80x24\nmenu=3,4,12,2\n")
+        self.station("single", "Games", ["single.mid"])
+        for i in range(5):
+            self.station(f"game{i}", f"Game {i}", [f"track{i}.mid"], group="Games")
+        # A station with the same name as the group is independently selectable.
+        self.session("--user", ID, trigger=b"[Games]", keys=b"\r")
+        self.assertIn(b"single.mid", self.audio[1])
+        self.session("--user", ID, trigger=b"[Games]", keys=b"\x1b[B\r\x1b[6~\x1b[F\r")
+        self.assertIn(b"\x1b[5;3H\x1b[0;97;44mGame 2", self.visible)
+        self.assertIn(b"track4.mid", self.audio[1])
+        self.assertNotIn(b"Off", self.visible)
+        self.session("--user", ID, trigger=b"Game 4", keys=b"\x1b\x1b[B\r")
+        self.assertIn(b"\x1b[5;3H\x1b[0;97;44m[Games]", self.visible)
+        self.assertIn(b"one.mid", self.audio[1])
+
+    def test_invalid_group(self):
+        for i, group in enumerate([" ", "bad\x1bname", "x" * 256]):
+            self.station(f"bad{i}", "Invalid", ["bad.mid"], group=group)
+        self.session(keys=b"q")
+        self.assertEqual(self.stderr.count(b"Skipping invalid station"), 3)
+        self.assertIn(b"Jazz", self.visible)
 
     def test_scroll_and_types(self):
         (self.root / "demo.txt").write_bytes(b"demo\r\n")
