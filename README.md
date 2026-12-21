@@ -38,11 +38,12 @@ as Actions artifacts. Tag pushes also attach them to the GitHub Release for that
 
 | Package | Contents |
 | --- | --- |
-| `windows-x64.zip` | Windows x64 console build |
+| `windows-x86.zip` | 32-bit Windows console build |
+| `windows-x64.zip` | 64-bit Windows console build |
 | `macos-universal.tar.gz` | macOS 11 or newer, Intel and Apple Silicon |
 | `linux-x64.tar.gz`, `linux-arm64.tar.gz` | Linux builds for x86-64 and ARM64 |
 | `source.zip`, `source.tar.gz` | Tagged source tree, including the tests and example stations |
-| `SHA256SUMS` | Checksums for all six archives |
+| `SHA256SUMS` | Checksums for all seven archives |
 
 Archive names start with `stradio-<tag>-`. Extract a binary package into a fresh
 directory and follow the [sysop guide](SYSOP.md). Each contains a complete

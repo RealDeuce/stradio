@@ -52,8 +52,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - platform: windows-x86
+            runner: windows-2022
+            cmake_architecture: Win32
           - platform: windows-x64
             runner: windows-2022
+            cmake_architecture: x64
           - platform: macos-universal
             runner: macos-15
           - platform: linux-x64
@@ -75,7 +79,7 @@ jobs:
           cmake -E tar xzf "$BASE-source.tar.gz"
           options=()
           case "$RUNNER_OS" in
-            Windows) options=(-A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) ;;
+            Windows) options=(-A "${{ matrix.cmake_architecture }}" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) ;;
             macOS) options=('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
           esac
           cmake -S stradio-source -B build -DCMAKE_BUILD_TYPE=Release "${options[@]}"
@@ -134,9 +138,19 @@ jobs:
         env:
           BASE: ${{ needs.source.outputs.base }}
         run: |
-          for file in "$BASE"-{source,windows-x64}.zip "$BASE"-{source,linux-x64,linux-arm64,macos-universal}.tar.gz; do
+          for file in "$BASE"-{source,windows-x86,windows-x64}.zip "$BASE"-{source,linux-x64,linux-arm64,macos-universal}.tar.gz; do
             test -s "$file"
           done
+          # Both binaries run on the x64 runner. Check the machine type in each ZIP.
+          python3 - "$BASE" <<'PYTHON'
+          import struct, sys, zipfile
+          for arch, machine in (("x86", 0x014c), ("x64", 0x8664)):
+              with zipfile.ZipFile(f"{sys.argv[1]}-windows-{arch}.zip") as package:
+                  exe = package.read("stradio/stradio.exe")
+              offset, = struct.unpack_from("<I", exe, 0x3c)
+              if struct.unpack_from("<4sH", exe, offset) != (b"PE\0\0", machine):
+                  sys.exit(f"Unexpected executable architecture in {package.filename}")
+          PYTHON
           sha256sum stradio-* > SHA256SUMS
 
       - uses: actions/upload-artifact@v7
