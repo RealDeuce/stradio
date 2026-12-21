@@ -47,12 +47,16 @@ class Door(unittest.TestCase):
 
     def session(self, *args, keys=b"", trigger=b"Off", fail=False, supported=True,
                 jxl=False, grid=(80, 24), cell=(8, 16), order=None, status=0, drop=False, corrupt=0,
-                listing_filter=None):
+                listing_filter=None, stalls=(), encoding="IBM437", abort_upload=False,
+                listing_delays=()):
         self.audio, self.stores, self.wire = [], [], b""
         self.visible = b""
         peer, child = socket.socketpair()
         with peer, child:
             peer.settimeout(6)
+            if stalls:
+                child.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             fd = child.fileno()
             env = os.environ.copy()
             env.pop("BBSDEV_DRP", None)
@@ -62,7 +66,7 @@ class Door(unittest.TestCase):
                 if drop == "bbsdev":
                     env["BBSDEV_DRP"] = str(path)
                     path.write_text(f"1.0\nsocket\n{fd}\nJane\nkey:Jane\n80\n24\nY\nN\n2.1\n\n"
-                                    "IBM437\nen-US\nSynchronet\nTest BBS\nSysop\n10\n1\nN\n")
+                                    f"{encoding}\nen-US\nSynchronet\nTest BBS\nSysop\n10\n1\nN\n")
                 else:
                     path.write_text("42\nJANE\nJANE SMITH\n\n35\nF\n0\n01/01/26\n80\n24\n"
                                     "10\n0\n0\n1\n1\n3600\nnode\ndata\nnode.log\n38400\n"
@@ -85,6 +89,10 @@ class Door(unittest.TestCase):
                         break
                     pending += data
                     self.wire += data
+                    # Stop draining the socket while a store is in progress.
+                    if stalls and APC + b"C;S;" in pending:
+                        time.sleep(stalls[0])
+                        stalls = stalls[1:]
                     while True:
                         command = re.search(rb"\x1b_SyncTERM:(.*?)\x1b\\|\x1b\[=7;16n", pending, re.S)
                         if not command:
@@ -108,6 +116,12 @@ class Door(unittest.TestCase):
                                 if fnmatch.fnmatchcase(path, cmd[4:]):
                                     md5 = hashlib.md5(blob).hexdigest().encode()
                                     resp += path.split(b"/")[-1] + b"\t" + md5 + b"\n"
+                            if listing_delays:
+                                for delay in listing_delays:
+                                    line, resp = resp.split(b"\n", 1)
+                                    peer.sendall(line + b"\n")
+                                    time.sleep(delay)
+                                listing_delays = ()
                             if listing_filter:
                                 # A malformed reply can cause the door to exit immediately.
                                 peer.sendall(listing_filter(resp) + ST)
@@ -118,6 +132,9 @@ class Door(unittest.TestCase):
                         elif cmd.startswith(b"C;S;"):
                             path, data = cmd[4:].split(b";", 1)
                             self.stores.append(path)
+                            if abort_upload:
+                                # An aborted upload may end mid-Base64 quartet.
+                                continue
                             content = base64.b64decode(data, validate=True)
                             self.cache[path] = b"bad" if fail or len(self.stores) == corrupt else content
                         elif cmd.startswith(b"A;"):
@@ -131,13 +148,14 @@ class Door(unittest.TestCase):
                         peer.sendall(b"x")
                         acknowledged = True
                     elif not acknowledged and (fail or corrupt) and b"Press a key" in self.wire:
-                        peer.sendall(b"xq")
+                        peer.sendall(b"x")
                         acknowledged = True
                 self.visible += pending
                 exit_code = proc.wait(timeout=5)
                 self.stderr = proc.stderr.read()
                 self.assertEqual(exit_code, status, self.stderr)
                 self.assertFalse(keys, "menu never reached")
+                self.assertFalse(stalls, "upload did not reach all stalls")
                 if order:
                     self.assertEqual([a.split(b";")[1] for a in self.audio], order)
             finally:
@@ -162,6 +180,7 @@ class Door(unittest.TestCase):
         self.session("--debug", "--log", log, "--start", ID)
         self.assertIn(b"Loaded station first", self.stderr)
         self.assertIn(b"Sent AmbientSequence", self.stderr)
+        self.assertIn(b"bytes, 5 entries in", self.stderr)
         self.assertFalse(self.visible)
         self.assertIn(b"Saved first", log.read_bytes())
         self.assertNotIn(ID.encode(), log.read_bytes())
@@ -288,6 +307,61 @@ class Door(unittest.TestCase):
         self.session("--start", ID)
         self.assertFalse(self.wire)
 
+    def test_slow_upload(self):
+        folder = self.station("first", "Jazz", ["slow.mid"])
+        song = os.urandom(100_000)
+        (folder / "slow.mid").write_bytes(song)
+        self.session("--user", ID, keys=b"\r\x00", stalls=(2.5,), drop=True)
+        self.assertEqual(list(self.cache.values()), [song])
+        self.assertEqual(self.audio[-1], b"A;AmbientSequence")
+        self.assertNotIn(b"Cache update failed", self.wire)
+
+    @unittest.skipUnless(os.environ.get("STRADIO_SLOW_TESTS"), "takes over a minute")
+    def test_stalled_upload_aborts(self):
+        folder = self.station("first", "Jazz", ["slow.mid"])
+        (folder / "slow.mid").write_bytes(os.urandom(100_000))
+        self.session("--user", ID, keys=b"\r", stalls=(62,), status=1, abort_upload=True)
+        self.assertIn(b"60 seconds", self.stderr)
+        self.assertNotIn(b"Press a key", self.wire)
+        self.assertFalse(self.audio)
+        self.assertEqual(len(self.stores), 1)
+        self.assertTrue(self.wire.endswith(b"\x1b[?7;25;33u"))
+
+    @unittest.skipUnless(os.environ.get("STRADIO_SLOW_TESTS"), "takes over 200 seconds")
+    def test_upload_outlasts_inactivity(self):
+        folder = self.station("first", "Jazz", ["slow.mid"])
+        song = os.urandom(200_000)
+        (folder / "slow.mid").write_bytes(song)
+        self.session("--user", ID, keys=b"\r", stalls=(42,) * 5)
+        self.assertEqual(list(self.cache.values()), [song])
+        self.assertEqual(self.audio[-1], b"A;AmbientSequence")
+
+    def test_large_listing(self):
+        songs = [f"{i:02} A rather long Sierra track title number {i}.mid" for i in range(56)]
+        self.station("first", "Jazz", songs)
+        self.session("--user", ID, keys=b"\r")
+        self.assertEqual(len(self.stores), len(songs))
+        self.session("--start", ID)
+        self.assertFalse(self.stores or self.visible)
+        self.assertEqual(len(self.tracks()), len(songs))
+
+    @unittest.skipUnless(os.environ.get("STRADIO_SLOW_TESTS"), "takes over 30 seconds")
+    def test_slow_listing(self):
+        self.session("--user", ID, keys=b"\r")
+        tracks = self.tracks()
+        self.session("--start", ID, listing_delays=(16, 16))
+        self.assertEqual(self.tracks(), tracks)
+        self.assertFalse(self.stores or self.visible or self.stderr)
+
+    def test_utf8_display(self):
+        rows = [bytes(range(128, 192)), bytes(range(192, 256))]
+        (self.root / "demo.txt").write_bytes(b"\r\n".join(rows))
+        self.config.write_text("[display]\nfile=demo.txt\nsize=80x24\nmenu=3,4,20,4\n")
+        self.session("--user", ID, keys=b"\r", drop="bbsdev", encoding="UTF-8")
+        for row in rows:
+            self.assertIn(row.decode("cp437").encode(), self.visible)
+        self.assertEqual(self.audio[0], FLUSH)
+
     def test_listing_missing_line_feeds(self):
         self.station("first", "Jazz", ["one.mid", "two.mid", "three.mid"])
         self.session("--user", ID, keys=b"\r")
@@ -322,7 +396,9 @@ class Door(unittest.TestCase):
             self.session("--start", ID, status=1,
                          listing_filter=lambda reply: APC + b"C;L\nfile\t" + checksum + b"\n")
             self.assertIn(b"Missing or invalid SyncTERM cache listing", self.stderr)
-            self.assertFalse(self.audio or self.stores or self.visible)
+            self.assertIn(b"malformed reply", self.stderr)
+            self.assertFalse(self.audio or self.stores)
+            self.assertEqual(self.visible, ST)
 
     def test_partial_cache(self):
         self.station("first", "Jazz", ["a.mid", "b.mid", "c.mid", "a.mid"])
@@ -370,7 +446,7 @@ class Door(unittest.TestCase):
         self.session("--user", ID, keys=b"\r")
         previous = self.tracks()
         self.station("second", "Soul", ["start.mid", "bad.mid", "last.mid"])
-        self.session("--user", ID, keys=b"\x1b[B\r", corrupt=2)
+        self.session("--user", ID, keys=b"\x1b[B\r", corrupt=2, status=1)
         self.assertEqual(len(self.stores), 2)
         self.assertEqual(self.audio, [FLUSH, b"A;AmbientMIDI;" + self.stores[0], b"A;AmbientSequence"])
         self.assertIn(b"Cache update failed", self.visible)
@@ -394,7 +470,7 @@ class Door(unittest.TestCase):
     def test_no_flush_on_error(self):
         self.session("--user", ID, keys=b"\r")
         self.station("second", "Soul", ["one.mid"], "shuffle")
-        self.session("--user", ID, keys=b"\x1b[B\r", fail=True)
+        self.session("--user", ID, keys=b"\x1b[B\r", fail=True, status=1)
         self.assertFalse(self.audio)
         self.assertIn(b"Cache update failed", self.wire)
         self.session("--start", ID)

@@ -15,7 +15,7 @@ to go back. Choose **Off** on the main menu to stop and forget the selection.
 ## Build
 
 Use a C11 compiler, CMake 3.20 or newer and Git. CMake FetchContent retrieves a pinned
-[OpenDoors](https://github.com/RealDeuce/OpenDoors/tree/89ee47d69558e9ea512169d7c98d7e9001e76792)
+[OpenDoors](https://github.com/RealDeuce/OpenDoors/tree/0c9793eed54db17db37dab44b0c8334b8f3f14b5)
 revision from GitHub. The door links OpenDoors statically. No SyncTERM source tree
 or audio libraries are required on the BBS.
 
@@ -26,8 +26,12 @@ ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix stage/stradio
 ```
 
-The socket tests run on Unix with Python 3. On Windows the build produces a native
-console executable. Copy the **contents** of the staged directory to the door's
+The socket tests run on Unix with Python 3. Set `STRADIO_SLOW_TESTS=1` when
+running CTest to include real-time tests for long uploads, stalled connections
+and slow cache listings. These add about five minutes.
+
+On Windows the build produces a native console executable.
+Copy the **contents** of the staged directory to the door's
 startup directory. See [SYSOP.md](SYSOP.md) for setup, upgrades and station formats.
 
 ## Release packages

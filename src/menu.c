@@ -18,10 +18,12 @@ static void colour(int attr, bool ice)
 
 void restore(void)
 {
-    if (!active)
-        return;
+    char screen[64];
+    if (active)
+        snprintf(screen, sizeof screen, CSI "0m" CSI "2J" CSI "H" CSI "=255%c" CSI "?7;25;33u",
+                 doorway ? 'h' : 'l');
+    finish_output(active ? screen : NULL);
     active = false;
-    emit(CSI "0m" CSI "2J" CSI "H" CSI "=255%c" CSI "?7;25;33u", doorway ? 'h' : 'l');
 }
 
 static void clear_display(void) { emit(CSI "0m" CSI "2J" CSI "H"); }
@@ -380,9 +382,11 @@ int interactive(Radio *r, const char *user, int saved)
         group = submenu(&root, saved);
         menu = &group;
     }
+    BOOL previous = od_enable_unsolicited_output(FALSE);
     int selected = background(r);
+    od_enable_unsolicited_output(previous);
     int status = 0;
-    for (;;) {
+    while (output_ok()) {
         enum Action action = choose(r, menu, selected, groups);
         if (action == MENU_QUIT || (action == MENU_BACK && menu == &root))
             break;
@@ -401,9 +405,12 @@ int interactive(Radio *r, const char *user, int saved)
         if (choice >= 0)
             checking(&r->stations[choice], selected);
         if (!play(r, choice, progress)) {
-            line(status_row(), selected, "Cache update failed. Press a key.");
-            key();
-            continue;
+            if (output_ok()) {
+                line(status_row(), selected, "Cache update failed. Press a key to exit.");
+                key();
+            }
+            status = 1;
+            break;
         }
         if (!save(r, user, choice)) {
             line(0, selected, "Cannot save choice. Press a key.");

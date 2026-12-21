@@ -61,6 +61,8 @@ uses that record in preference to a legacy drop file. For a raw socket with
 CHAIN.TXT, pass `-D /path/to/chain.txt -SOCKET 7`, replacing 7 with the inherited
 socket number. DOOR32.SYS type 2 selects Telnet handling, including CR-NUL or CR-LF
 for Enter. Use a raw socket handoff when the BBS already handles Telnet.
+The legacy Door32 DLL lacks the counted writes required for uploads.
+DOOR32.SYS type 2 supports them.
 
 - With no mode option the door always presents the chooser and highlights the saved station,
   opening its group if necessary.
@@ -223,7 +225,7 @@ debugging after diagnosis. The door sends no log messages to the caller socket.
   An inheritance error means the descriptor was missing or was not a socket.
   A no-carrier report refers to the door's connection to the BBS.
 - Exit status 1 can indicate a lost connection, missing caller ID, failure to
-  save the preference, or a failed cache update during automatic playback.
+  save the preference, or a failed station cache update in any mode.
   A missing preference with `--start` normally returns 0 without a terminal probe.
 
 ## Operation and troubleshooting
@@ -236,10 +238,22 @@ debugging after diagnosis. The door sends no log messages to the caller socket.
 - Some versions of [Synchronet's RLogin gateway](https://gitlab.synchro.net/main/sbbs/-/issues/1528)
   drop line feeds from cache replies. The door uses the 32 hexadecimal digits
   of each checksum to find the end of an entry even when line feeds are missing.
+- The door allows 30 seconds for the listing header and another 30 seconds for
+  each entry. With `--debug`, the log shows bytes, entries and elapsed time.
+  On a malformed reply or timeout the door sends a string terminator and waits
+  up to one second for the rest of the reply. Later bytes may reach the BBS.
 - The first visit uploads missing music and credits into the caller's per-BBS
   SyncTERM cache under `stradio/`. Subsequent visits compare MD5 file checksums.
   Base64 adds about one third to the transfer size. Keep tracks small for slow
   links. The door rejects empty files and files approaching 384 MiB.
+- Uploads pause the OpenDoors inactivity timer. A fresh idle interval starts
+  when each upload ends. The caller's BBS time limit still applies.
+  The door retries partial writes and stops after 60 seconds without output
+  progress. It then gives the command terminator and screen restore up to five
+  seconds each and exits without waiting for a key. OpenDoors bounds retries.
+  On Windows, a blocking socket write can delay these checks. As a temporary
+  workaround, the door enables nonblocking I/O when `SBBSNODE` is set.
+  Synchronet restores blocking mode on its passthrough socket when the door exits.
 - The door checks the station cache once, then verifies each newly uploaded file
   with a separate checksum request. It delivers credits first. Sequence playback
   starts when the first track is ready and adds tracks in playlist order. Shuffle
@@ -251,7 +265,8 @@ debugging after diagnosis. The door sends no log messages to the caller socket.
   counts once per playlist entry but only needs one upload.
 - If a cache update fails before playback starts, the previous playlist continues.
   If a later upload fails, the tracks already queued keep playing. In either case
-  the saved choice stays unchanged. Silent launches return a failure status.
+  the saved choice stays unchanged and the door returns status 1. In the menu,
+  acknowledge the error to return to the BBS if the connection is still working.
   Check the caller's cache permissions and free space, the local file permissions
   and the transport.
 - Playback commands have no per-track success reply. For silence, check SyncTERM's

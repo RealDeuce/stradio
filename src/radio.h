@@ -70,7 +70,9 @@ void digest(const char *s, char hex[33]);
 int preference(const Radio *, const char *user);
 bool save(const Radio *, const char *user, int choice);
 
-void send_bytes(const void *, size_t);
+bool output_ok(void);
+void send_bytes(const char *, int);
+void finish_output(const char *screen);
 void emit(const char *fmt, ...);
 bool supported(void);
 Screen geometry(void);

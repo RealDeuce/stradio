@@ -11,7 +11,7 @@ function(add_opendoors)
     set(OPENDOORS_BUILD_LOCAL_DISPLAY OFF)
     FetchContent_Declare(OpenDoors
         GIT_REPOSITORY https://github.com/RealDeuce/OpenDoors.git
-        GIT_TAG 89ee47d69558e9ea512169d7c98d7e9001e76792)
+        GIT_TAG 0c9793eed54db17db37dab44b0c8334b8f3f14b5)
     FetchContent_MakeAvailable(OpenDoors)
     set_property(DIRECTORY "${opendoors_BINARY_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 endfunction()

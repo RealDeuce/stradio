@@ -47,13 +47,13 @@ static void connection_error(void)
 
 static void before_exit(void)
 {
-    if (!finished) {
-        if (od_control.baud && !od_carrier()) {
-            connection_error();
-            return;
-        }
-        radio_error("OpenDoors ended the session before the door finished");
+    if (finished)
+        return;
+    if (od_control.baud && !od_carrier()) {
+        connection_error();
+        return;
     }
+    radio_error("OpenDoors ended the session before the door finished");
     restore();
 }
 
@@ -79,9 +79,8 @@ static int usage(int status)
     return status;
 }
 
-// A warning inserted into an APC would corrupt the file being transferred.
-// OpenDoors continues to enforce the caller's session deadline.
-static void time_message(char *message) { (void)message; }
+// Keep warnings off the menu and out of silent launches.
+static void time_message(char *message) { radio_debug("OpenDoors time message %s", message); }
 
 int main(int argc, char **argv)
 {
@@ -138,10 +137,22 @@ int main(int argc, char **argv)
     od_init();
     initializing = false;
     radio_debug("OpenDoors initialized, %s session", od_control.baud ? "remote" : "local");
-    if (od_control.od_com_method == COM_SOCKET)
+    if (od_control.od_com_method == COM_SOCKET) {
         radio_debug("Using %s socket %llu on node %u",
                     od_control.od_info_type == BBSDEVDRP ? "BBSDEV.DRP" : "OpenDoors",
                     (unsigned long long)od_control.od_open_handle, (unsigned)od_control.od_node);
+#ifdef _WIN32
+        // TODO: Remove this workaround at the next OpenDoors update.
+        // A blocking Winsock send can outlast od_send's retry deadline.
+        // Synchronet restores blocking mode on its passthrough socket.
+        if (getenv("SBBSNODE")) {
+            u_long enabled = 1;
+            if (ioctlsocket((SOCKET)od_control.od_open_handle, FIONBIO, &enabled) == SOCKET_ERROR)
+                radio_error("Cannot enable nonblocking Synchronet I/O (Winsock error %d)",
+                            WSAGetLastError());
+        }
+#endif
+    }
     if (!user)
         user = od_get_user_id();
     int status = 0;
@@ -161,7 +172,7 @@ int main(int argc, char **argv)
                     status = play(&r, saved, NULL) ? 0 : 1;
                 else
                     status = interactive(&r, user, saved);
-            } else {
+            } else if (output_ok()) {
                 radio_error("SyncTERM did not confirm ambient channel 16 support");
                 if (!direct)
                     emit("\r\nSyncTERM Radio requires a terminal with ambient channel 16.\r\n");
@@ -170,8 +181,10 @@ int main(int argc, char **argv)
             radio_debug("Skipping --start because there is no usable saved station");
     } else
         radio_error("No remote connection. Check the drop file and socket options.");
-    radio_debug("Returning to BBS with status %d", status);
     restore();
+    if (!output_ok())
+        status = 1;
+    radio_debug("Returning to BBS with status %d", status);
     dispose(&r);
     finished = true;
     od_exit(status, FALSE);

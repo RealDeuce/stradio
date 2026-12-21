@@ -7,14 +7,104 @@
 #include <stdlib.h>
 #include <OpenDoor.h>
 
-void send_bytes(const void *p, size_t n)
+static enum { OUT_OK, OUT_STALLED, OUT_ERROR } output;
+static bool uploading;
+
+bool output_ok(void) { return output == OUT_OK; }
+
+// Give the command terminator and screen restore one short try each, even
+// after a stall. A hard transport error rules out any further writes.
+static void cleanup_send(const char *s)
 {
-    if (n)
-        od_disp(p, (int)n, FALSE);
+    if (output == OUT_ERROR)
+        return;
+    INT sent;
+    tODSendResult result = od_send(s, (INT)strlen(s), &sent, 5000);
+    if (result != OD_SEND_OK) {
+        output = result == OD_SEND_TIMEOUT ? OUT_STALLED : OUT_ERROR;
+        radio_error("Could not finish terminal cleanup");
+    }
+}
+
+// od_send counts input bytes, even when OpenDoors escapes them for Telnet.
+// Give up after a minute with no progress, not a minute per file.
+static bool send_block(const char *data, int size)
+{
+    int idle = 0;
+    while (size > 0 && output_ok()) {
+        INT sent;
+        tODSendResult result = od_send(data, size, &sent, 1000);
+        if (result == OD_SEND_OK)
+            return true;
+        if (result != OD_SEND_TIMEOUT) {
+            output = OUT_ERROR;
+            radio_error("OpenDoors send failed (error %d)", od_control.od_error);
+            break;
+        }
+        data += sent;
+        size -= sent;
+        idle = sent ? 0 : idle + 1;
+        if (idle == 60) {
+            output = OUT_STALLED;
+            radio_error("Connection accepted no output for 60 seconds");
+            // Close a possibly truncated APC before resuming operator output.
+            cleanup_send(ST);
+        }
+    }
+    return output_ok();
+}
+
+// od_send takes already encoded bytes. Preserve od_disp's CP437 translation
+// for menu text and artwork on UTF-8 connections.
+void send_bytes(const char *data, int size)
+{
+    if (!od_control.od_cp437_to_utf8_out) {
+        send_block(data, size);
+        return;
+    }
+    static const char utf8[128][4] = {
+        u8"\u00c7", u8"\u00fc", u8"\u00e9", u8"\u00e2", u8"\u00e4", u8"\u00e0", u8"\u00e5", u8"\u00e7",
+        u8"\u00ea", u8"\u00eb", u8"\u00e8", u8"\u00ef", u8"\u00ee", u8"\u00ec", u8"\u00c4", u8"\u00c5",
+        u8"\u00c9", u8"\u00e6", u8"\u00c6", u8"\u00f4", u8"\u00f6", u8"\u00f2", u8"\u00fb", u8"\u00f9",
+        u8"\u00ff", u8"\u00d6", u8"\u00dc", u8"\u00a2", u8"\u00a3", u8"\u00a5", u8"\u20a7", u8"\u0192",
+        u8"\u00e1", u8"\u00ed", u8"\u00f3", u8"\u00fa", u8"\u00f1", u8"\u00d1", u8"\u00aa", u8"\u00ba",
+        u8"\u00bf", u8"\u2310", u8"\u00ac", u8"\u00bd", u8"\u00bc", u8"\u00a1", u8"\u00ab", u8"\u00bb",
+        u8"\u2591", u8"\u2592", u8"\u2593", u8"\u2502", u8"\u2524", u8"\u2561", u8"\u2562", u8"\u2556",
+        u8"\u2555", u8"\u2563", u8"\u2551", u8"\u2557", u8"\u255d", u8"\u255c", u8"\u255b", u8"\u2510",
+        u8"\u2514", u8"\u2534", u8"\u252c", u8"\u251c", u8"\u2500", u8"\u253c", u8"\u255e", u8"\u255f",
+        u8"\u255a", u8"\u2554", u8"\u2569", u8"\u2566", u8"\u2560", u8"\u2550", u8"\u256c", u8"\u2567",
+        u8"\u2568", u8"\u2564", u8"\u2565", u8"\u2559", u8"\u2558", u8"\u2552", u8"\u2553", u8"\u256b",
+        u8"\u256a", u8"\u2518", u8"\u250c", u8"\u2588", u8"\u2584", u8"\u258c", u8"\u2590", u8"\u2580",
+        u8"\u03b1", u8"\u00df", u8"\u0393", u8"\u03c0", u8"\u03a3", u8"\u03c3", u8"\u00b5", u8"\u03c4",
+        u8"\u03a6", u8"\u0398", u8"\u03a9", u8"\u03b4", u8"\u221e", u8"\u03c6", u8"\u03b5", u8"\u2229",
+        u8"\u2261", u8"\u00b1", u8"\u2265", u8"\u2264", u8"\u2320", u8"\u2321", u8"\u00f7", u8"\u2248",
+        u8"\u00b0", u8"\u2219", u8"\u00b7", u8"\u221a", u8"\u207f", u8"\u00b2", u8"\u25a0", u8"\u00a0",
+    };
+    char buf[1024];
+    int n = 0;
+    for (int i = 0; i < size; i++) {
+        unsigned char c = data[i];
+        // Keep CR LF together for the Telnet encoder.
+        if (n > (int)sizeof buf - 3 && !(c == '\n' && buf[n - 1] == '\r')) {
+            if (!send_block(buf, n))
+                return;
+            n = 0;
+        }
+        if (c < 128)
+            buf[n++] = c;
+        else {
+            const char *p = utf8[c - 128];
+            while (*p)
+                buf[n++] = *p++;
+        }
+    }
+    send_block(buf, n);
 }
 
 void emit(const char *fmt, ...)
 {
+    if (!output_ok())
+        return;
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);
@@ -24,33 +114,47 @@ void emit(const char *fmt, ...)
         send_bytes(buf, n);
 }
 
+// OpenDoors may call the exit hook from inside od_send, even in silent mode.
+void finish_output(const char *screen)
+{
+    if (uploading)
+        cleanup_send(ST);
+    if (screen)
+        cleanup_send(screen);
+}
+
 typedef struct {
     DWORD sec;
     WORD ms;
-} Deadline;
+    size_t bytes;
+    bool timed_out;
+} Reply;
 
-static Deadline timeout(unsigned seconds)
+static void set_deadline(Reply *r, unsigned seconds)
 {
-    Deadline d;
-    od_get_time(&d.sec, &d.ms);
-    d.sec += seconds;
-    return d;
+    od_get_time(&r->sec, &r->ms);
+    r->sec += seconds;
 }
 
-static int read_byte(Deadline d)
+static int read_byte(Reply *r)
 {
     tODInputEvent event;
-    while (od_get_input_until(&event, d.sec, d.ms, GETIN_RAW))
-        if (event.bFromRemote && event.EventType == EVENT_CHARACTER)
+    if (!output_ok())
+        return -1;
+    while (od_get_input_until(&event, r->sec, r->ms, GETIN_RAW))
+        if (event.bFromRemote && event.EventType == EVENT_CHARACTER) {
+            r->bytes++;
             return (unsigned char)event.chKeyPress;
+        }
+    r->timed_out = true;
     return -1;
 }
 
-static bool find_prefix(Deadline d, const char *s)
+static bool find_prefix(Reply *r, const char *s)
 {
     const char *p = s;
     while (*p) {
-        int c = read_byte(d);
+        int c = read_byte(r);
         if (c < 0)
             return false;
         if (c == *p)
@@ -61,12 +165,12 @@ static bool find_prefix(Deadline d, const char *s)
     return true;
 }
 
-static bool csi(Deadline d, char buf[64])
+static bool csi(Reply *r, char buf[64])
 {
-    if (!find_prefix(d, CSI))
+    if (!find_prefix(r, CSI))
         return false;
     for (int i = 0; i < 63; i++) {
-        int c = read_byte(d);
+        int c = read_byte(r);
         if (c < 32 || c > 126)
             return false;
         buf[i] = (char)c;
@@ -82,8 +186,9 @@ bool supported(void)
 {
     char buf[64];
     emit(CSI "=7;16n");
-    Deadline d = timeout(3);
-    while (csi(d, buf)) {
+    Reply reply = {0};
+    set_deadline(&reply, 3);
+    while (csi(&reply, buf)) {
         if (!strcmp(buf, "=7;16;0n") || !strcmp(buf, "=7;16;1n"))
             return true;
         if (!strcmp(buf, "=7n"))
@@ -97,9 +202,10 @@ Screen geometry(void)
     Screen s = {0};
     char buf[64];
     emit(CSI "=255$p" CSI "18t" CSI "14t" CSI "16t" ST_APC "Q;JXL" ST);
-    Deadline d = timeout(3);
+    Reply reply = {0};
+    set_deadline(&reply, 3);
     bool got_jxl = false;
-    while (csi(d, buf)) {
+    while (csi(&reply, buf)) {
         int code, h, w, n = 0;
         if (sscanf(buf, "%1d;%5d;%5dt%n", &code, &h, &w, &n) == 3 && n && !buf[n] && w > 0 && h > 0) {
             if (code == 8 && w <= 255 && h <= 255) {
@@ -145,7 +251,7 @@ Screen geometry(void)
 int key(void)
 {
     tODInputEvent e;
-    if (!od_get_input(&e, OD_NO_TIMEOUT, GETIN_NORMAL))
+    if (!output_ok() || !od_get_input(&e, OD_NO_TIMEOUT, GETIN_NORMAL))
         return 27;
     return (unsigned char)e.chKeyPress + (e.EventType == EVENT_EXTENDED_KEY ? 256 : 0);
 }
@@ -209,37 +315,45 @@ static bool upload(const Asset *a, const char *path)
     // Only the last chunk may have Base64 padding. Never interleave screen output.
     uint8_t data[3072];
     char encoded[4097];
-    size_t n;
+    BOOL disabled = od_control.od_disable_inactivity;
+    od_control.od_disable_inactivity = TRUE;
+    uploading = true;
     emit(ST_APC "C;S;%s;", a->name);
-    while ((n = fread(data, 1, sizeof data, f))) {
+    size_t n;
+    while (output_ok() && (n = fread(data, 1, sizeof data, f))) {
         if (!st_base64_encode(encoded, sizeof encoded, data, n))
             break;
-        send_bytes(encoded, ((n + 2) / 3) * 4);
+        send_block(encoded, (int)((n + 2) / 3) * 4);
     }
     emit(ST);
-    bool ok = feof(f) && !ferror(f);
+    uploading = false;
+    bool ok = output_ok() && feof(f) && !ferror(f);
     if (!ok)
-        radio_error("Failed to read or encode %s during upload", path);
+        radio_error("Failed to upload %s", path);
     fclose(f);
+    if (!disabled && !od_reset_inactivity()) {
+        radio_error("Cannot reset the OpenDoors inactivity timer");
+        ok = false;
+    }
+    od_control.od_disable_inactivity = disabled;
     return ok;
 }
 
-static bool read_listing(const char *pattern, Asset *files, int count)
+static bool read_listing(Reply *r, Asset *files, int count, size_t *entries)
 {
-    for (int i = 0; i < count; i++)
-        files[i].matched = false;
-    emit(ST_APC "C;L;%s" ST, pattern);
-    Deadline d = timeout(30);
+    set_deadline(r, 30);
     // Synchronet's RLogin gateway can drop any LF at a read boundary (#1528).
     // Use the tab and fixed-width checksum to frame each entry instead.
-    if (!find_prefix(d, ST_APC "C;L"))
+    if (!find_prefix(r, ST_APC "C;L"))
         return false;
-    int c = read_byte(d);
     for (;;) {
+        // Allow 30 seconds per record, including the first byte of its name.
+        set_deadline(r, 30);
+        int c = read_byte(r);
         if (c == '\n')
-            c = read_byte(d);
+            c = read_byte(r);
         if (c == 27)
-            return read_byte(d) == '\\';
+            return read_byte(r) == '\\';
 
         char name[512], sum[33];
         size_t n = 0;
@@ -247,23 +361,27 @@ static bool read_listing(const char *pattern, Asset *files, int count)
             if (c <= 0 || c == 27 || c == '\n' || n == sizeof name - 1)
                 return false;
             name[n++] = (char)c;
-            c = read_byte(d);
+            c = read_byte(r);
         }
         if (!n)
             return false;
         name[n] = 0;
 
         // CTerm leaves the checksum empty if it couldn't open a cache entry.
-        c = read_byte(d);
-        if (c == '\n')
+        c = read_byte(r);
+        if (c == '\n') {
+            (*entries)++;
             continue;
+        }
         for (size_t i = 0; i < sizeof sum - 1; i++) {
+            if (i)
+                c = read_byte(r);
             if (c < 0 || !isxdigit(c))
                 return false;
             sum[i] = (char)c;
-            c = read_byte(d);
         }
         sum[sizeof sum - 1] = 0;
+        (*entries)++;
         // CTerm returns only the basename, even for patterns in a subdirectory.
         for (int i = 0; i < count; i++) {
             const char *base = strrchr(files[i].name, '/') + 1;
@@ -275,11 +393,31 @@ static bool read_listing(const char *pattern, Asset *files, int count)
 
 static bool listing(const char *pattern, Asset *files, int count)
 {
+    for (int i = 0; i < count; i++)
+        files[i].matched = false;
     radio_debug("Requesting SyncTERM cache listing %s", pattern);
-    if (read_listing(pattern, files, count))
-        return true;
-    radio_error("Missing or invalid SyncTERM cache listing for %s", pattern);
-    return false;
+    emit(ST_APC "C;L;%s" ST, pattern);
+    if (!output_ok())
+        return false;
+    Reply reply = {0};
+    size_t entries = 0;
+    DWORD start, end;
+    WORD start_ms, end_ms;
+    od_get_time(&start, &start_ms);
+    bool ok = read_listing(&reply, files, count, &entries);
+    od_get_time(&end, &end_ms);
+    radio_debug("Cache listing received %zu bytes, %zu entries in %lu ms", reply.bytes, entries,
+                (unsigned long)(end - start) * 1000 + end_ms - start_ms);
+    if (!ok) {
+        radio_error(
+            "Missing or invalid SyncTERM cache listing for %s (%s after %zu bytes, %zu entries)",
+            pattern, reply.timed_out ? "timeout" : "malformed reply", reply.bytes, entries);
+        emit(ST);
+        // Keep the tail of a damaged or late reply out of the menu and BBS.
+        set_deadline(&reply, 1);
+        find_prefix(&reply, ST);
+    }
+    return ok;
 }
 
 bool cache_image(const char *path, char name[128])
@@ -323,7 +461,7 @@ typedef struct {
 static void queue_ready(const Station *s, Playlist *list)
 {
     bool started = list->queued != 0;
-    for (int i = 0; i < s->count; i++) {
+    for (int i = 0; i < s->count && output_ok(); i++) {
         const Asset *a = list->pending[i];
         if (!a)
             continue;
@@ -335,17 +473,20 @@ static void queue_ready(const Station *s, Playlist *list)
         if (!list->queued)
             emit(ST_APC "A;Flush;C=16" ST);
         emit(ST_APC "A;%s;%s" ST, s->tracks[i].verb, a->name);
+        if (!output_ok())
+            return;
         list->pending[i] = NULL;
         list->queued++;
     }
-    if (!started && list->queued) {
+    if (!started && list->queued && output_ok()) {
         const char *mode = s->shuffle ? "Shuffle" : "Sequence";
         emit(ST_APC "A;Ambient%s" ST, mode);
-        radio_debug("Sent Ambient%s for station %s on channel 16", mode, s->id);
+        if (output_ok())
+            radio_debug("Sent Ambient%s for station %s on channel 16", mode, s->id);
     }
 }
 
-bool play(const Radio *r, int choice, Progress progress)
+static bool play_station(const Radio *r, int choice, Progress progress)
 {
     if (choice < 0) {
         radio_debug("Stopping channel 16");
@@ -404,6 +545,8 @@ bool play(const Radio *r, int choice, Progress progress)
             continue;
         if (progress)
             progress(a->file, done, missing, list.queued, s->count);
+        if (!output_ok())
+            return false;
         if (!station_path(r, s, a->file, path)) {
             radio_error("Station file unavailable %s", path);
             return false;
@@ -422,4 +565,12 @@ bool play(const Radio *r, int choice, Progress progress)
     if (progress && missing)
         progress(NULL, done, missing, list.queued, s->count);
     return true;
+}
+
+bool play(const Radio *r, int choice, Progress progress)
+{
+    BOOL previous = od_enable_unsolicited_output(FALSE);
+    bool ok = output_ok() && play_station(r, choice, progress);
+    od_enable_unsolicited_output(previous);
+    return ok && output_ok();
 }
